@@ -11,6 +11,7 @@ import {
 } from "./storage.js";
 import { hasTimeConflict, getAvailableEmployees, createShiftId, isEmployeeAvailable } from "./shifts.js";
 import { renderCalendar, toISODate, TYPE_LABELS, getISOWeekInfo } from "./calendar.js";
+import { attachFiDatePicker, formatDateFI, formatDateLongFI, parseDateFI, parseTimeFI, attachFiTimeInput, MONTH_NAMES } from "./datepicker.js";
 
 const STATUS_LABELS = {
   active: "Aktiivinen",
@@ -88,33 +89,31 @@ function updateCalendarHeading() {
   const end = new Date(weekStart);
   end.setDate(end.getDate() + 6);
   const { week, year } = getISOWeekInfo(weekStart);
-  const format = date => date.toLocaleDateString("fi-FI", { day: "numeric", month: "long" });
   const heading = $("calendarHeading");
   const range = $("calendarRange");
 
   if (calendarView === "month") {
-    const monthLabel = weekStart.toLocaleDateString("fi-FI", { month: "long", year: "numeric" });
-    if (heading) heading.textContent = monthLabel.charAt(0).toLocaleUpperCase("fi-FI") + monthLabel.slice(1);
+    if (heading) heading.textContent = `${MONTH_NAMES[weekStart.getMonth()]} ${weekStart.getFullYear()}`;
     if (range) range.textContent = "Kuukausinäkymä · 6 viikon kalenteriruudukko";
   } else if (calendarView === "day") {
-    if (heading) heading.textContent = weekStart.toLocaleDateString("fi-FI", { weekday: "long", day: "numeric", month: "long" });
-    if (range) range.textContent = weekStart.toLocaleDateString("fi-FI", { year: "numeric" });
+    if (heading) heading.textContent = formatDateLongFI(weekStart);
+    if (range) range.textContent = `Viikko ${week} / ${year}`;
   } else {
     if (heading) heading.innerHTML = `Viikko ${week} <span class="muted">/ ${year}</span>`;
-    if (range) range.textContent = `${format(weekStart)} – ${format(end)} ${year}`;
+    if (range) range.textContent = `${formatDateFI(weekStart)} – ${formatDateFI(end)}`;
   }
 
   const today = toISODate(new Date());
   const selectedWeekContainsToday = weekDates().includes(today);
   $("pageEyebrow").textContent = selectedWeekContainsToday
-    ? new Date().toLocaleDateString("fi-FI", { weekday: "long", day: "numeric", month: "long", year: "numeric" }).toLocaleUpperCase("fi-FI")
+    ? formatDateLongFI(new Date()).toLocaleUpperCase("fi-FI")
     : `VIIKKO ${week} / ${year}`;
 
   document.querySelectorAll("[data-calendar-view]").forEach(button => {
     button.classList.toggle("active", button.dataset.calendarView === calendarView);
     button.setAttribute("aria-pressed", String(button.dataset.calendarView === calendarView));
   });
-  if ($("calendarDate")) $("calendarDate").value = toISODate(weekStart);
+  if ($("calendarDate")) $("calendarDate").value = formatDateFI(weekStart);
 }
 
 function showView(view) {
@@ -281,7 +280,7 @@ function createOrderId() {
 function openOrderForm() {
   $("orderForm").reset();
   $("orderFormError").textContent = "";
-  $("orderDate").value = toISODate(weekStart);
+  $("orderDate").value = formatDateFI(weekStart);
   $("orderStart").value = "09:00";
   $("orderEnd").value = "12:00";
   $("orderType").value = "home";
@@ -295,13 +294,15 @@ function closeOrderForm() {
 function saveOrder(event) {
   event.preventDefault();
   const site = $("orderSite").value.trim();
-  const preferredDate = $("orderDate").value;
-  const preferredStart = $("orderStart").value;
-  const preferredEnd = $("orderEnd").value;
+  const preferredDate = parseDateFI($("orderDate").value);
+  const preferredStart = parseTimeFI($("orderStart").value);
+  const preferredEnd = parseTimeFI($("orderEnd").value);
   const type = $("orderType").value;
   const note = $("orderNote").value.trim();
 
   if (!site) return ($("orderFormError").textContent = "Anna siivouskohteelle nimi.");
+  if (!preferredStart || !preferredEnd) return ($("orderFormError").textContent = "Anna kellonajat muodossa tt:mm.");
+  if (!preferredDate) return ($("orderFormError").textContent = "Anna päivämäärä muodossa pp.kk.vvvv.");
   if (preferredStart >= preferredEnd) {
     return ($("orderFormError").textContent = "Päättymisajan täytyy olla aloitusajan jälkeen.");
   }
@@ -329,7 +330,7 @@ function openAssignForm(order) {
   $("orderId").value = order.id;
   $("modalTitle").textContent = "Sijoita tilaus kalenteriin";
   $("site").value = order.site || "";
-  $("date").value = order.preferredDate || toISODate(weekStart);
+  $("date").value = formatDateFI(order.preferredDate || toISODate(weekStart));
   $("start").value = order.preferredStart || "09:00";
   $("end").value = order.preferredEnd || "12:00";
   $("type").value = order.type || "home";
@@ -351,7 +352,7 @@ function openEditShiftForm(shift) {
   $("orderId").value = "";
   $("modalTitle").textContent = shift?.id ? "Muokkaa vuoroa" : "Lisää vuoro";
   $("site").value = shift?.site || "";
-  $("date").value = shift?.date || toISODate(weekStart);
+  $("date").value = formatDateFI(shift?.date || toISODate(weekStart));
   $("start").value = shift?.start || "09:00";
   $("end").value = shift?.end || "12:00";
   $("type").value = shift?.type || "home";
@@ -381,7 +382,7 @@ function showDetails(id) {
   const employee = employees.find(e => e.id === shift.employeeId);
   $("detailTitle").textContent = shift.site;
   $("detailContent").innerHTML = `
-    <div class="detail-line"><span>Päivä</span><strong>${shift.date}</strong></div>
+    <div class="detail-line"><span>Päivä</span><strong>${formatDateLongFI(shift.date)}</strong></div>
     <div class="detail-line"><span>Aika</span><strong>${shift.start}–${shift.end}</strong></div>
     <div class="detail-line"><span>Työntekijä</span><strong>${employee?.name || "Ei osoitettu"}</strong></div>
     <div class="detail-line"><span>Työn tyyppi</span><strong>${TYPE_LABELS[shift.type]}</strong></div>
@@ -401,14 +402,16 @@ function saveShift(event) {
   const candidate = {
     id,
     site: $("site").value.trim(),
-    date: $("date").value,
+    date: parseDateFI($("date").value),
     employeeId: $("employee").value,
-    start: $("start").value,
-    end: $("end").value,
+    start: parseTimeFI($("start").value),
+    end: parseTimeFI($("end").value),
     type: $("type").value,
     status: "scheduled"
   };
   if (!candidate.site) return ($("formError").textContent = "Anna siivouskohteelle nimi.");
+  if (!candidate.start || !candidate.end) return ($("formError").textContent = "Anna kellonajat muodossa tt:mm.");
+  if (!candidate.date) return ($("formError").textContent = "Anna päivämäärä muodossa pp.kk.vvvv.");
   if (candidate.start >= candidate.end) {
     return ($("formError").textContent = "Päättymisajan täytyy olla aloitusajan jälkeen.");
   }
@@ -474,7 +477,7 @@ function deleteOrder(orderId) {
 function showReplacement(shift) {
   const available = getAvailableEmployees(employees, shifts, shift.date, shift.start, shift.end, shift.id);
   $("replacementDescription").textContent =
-    `${shift.site} · ${shift.date} · ${shift.start}–${shift.end}. Valitse työntekijä, jolla ei ole päällekkäistä vuoroa.`;
+    `${shift.site} · ${formatDateFI(shift.date)} · ${shift.start}–${shift.end}. Valitse työntekijä, jolla ei ole päällekkäistä vuoroa.`;
   const options = $("replacementOptions");
   if (!available.length) {
     options.innerHTML = '<p class="empty-state">Vapaita työntekijöitä ei löytynyt. Vuoro jää avoimeksi.</p>';
@@ -538,7 +541,7 @@ async function moveShiftToDate(shiftId, newDate, newStart = null) {
   Object.assign(shift, candidate);
   try {
     await persist();
-    showToast(newStart ? `Vuoro siirretty: ${candidate.date} klo ${candidate.start}.` : "Vuoro siirretty uudelle päivälle.");
+    showToast(newStart ? `Vuoro siirretty: ${formatDateFI(candidate.date)} klo ${candidate.start}.` : "Vuoro siirretty uudelle päivälle.");
   } catch (error) {
     Object.assign(shift, previous);
     refresh();
@@ -629,7 +632,7 @@ function renderOrders() {
         <div class="order-type-dot type-${order.type}"></div>
         <div class="order-info">
           <strong>${order.site}</strong>
-          <small>${TYPE_LABELS[order.type]} · ${order.preferredDate} · ${order.preferredStart}–${order.preferredEnd}</small>
+          <small>${TYPE_LABELS[order.type]} · ${formatDateFI(order.preferredDate)} · ${order.preferredStart}–${order.preferredEnd}</small>
           ${order.note ? `<p class="order-note">${order.note}</p>` : ""}
         </div>
       </div>
@@ -713,8 +716,9 @@ document.querySelectorAll("[data-calendar-view]").forEach(button => {
 });
 
 $("calendarDate")?.addEventListener("change", event => {
-  if (!event.target.value) return;
-  const [year, month, day] = event.target.value.split("-").map(Number);
+  const iso = parseDateFI(event.target.value);
+  if (!iso) return;
+  const [year, month, day] = iso.split("-").map(Number);
   const selected = new Date(year, month - 1, day);
   weekStart = calendarView === "week" ? getMonday(selected) : selected;
   refresh();
@@ -846,3 +850,5 @@ async function resizeShiftDuration(shiftId, direction, deltaMinutes) {
     showToast("Tallennus epäonnistui.");
   }
 }
+["calendarDate", "orderDate", "date"].forEach(id => attachFiDatePicker($(id)));
+["start", "end", "orderStart", "orderEnd"].forEach(id => attachFiTimeInput($(id)));

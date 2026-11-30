@@ -79,7 +79,8 @@ export function exportShiftsToCSV(shifts, employees, weekDates, typeLabels) {
     .map(s => {
       const emp = employees.find(e => e.id === s.employeeId)?.name || "Avoin vuoro";
       const status = s.status === "open" ? "Avoin" : "Vahvistettu";
-      return [s.date, s.start, s.end, `"${s.site.replace(/"/g, '""')}"`, `"${emp}"`, typeLabels[s.type] || s.type, status].join(";");
+      const [y, m, d] = s.date.split("-");
+      return [`${d}.${m}.${y}`, s.start, s.end, `"${s.site.replace(/"/g, '""')}"`, `"${emp}"`, typeLabels[s.type] || s.type, status].join(";");
     });
 
   const csvContent = "\uFEFF" + [header.join(";"), ...rows].join("\n");

@@ -36,7 +36,7 @@
               <button class="calendar-nav-btn" id="prevWeek" aria-label="Edellinen ajanjakso" title="Edellinen">‹</button>
               <button class="calendar-today-btn" id="thisWeek">Tänään</button>
               <button class="calendar-nav-btn" id="nextWeek" aria-label="Seuraava ajanjakso" title="Seuraava">›</button>
-              <input class="calendar-date-jump" type="date" id="calendarDate" aria-label="Siirry päivämäärään">
+              <input class="calendar-date-jump fi-date-input" type="text" id="calendarDate" placeholder="pp.kk.vvvv" aria-label="Siirry päivämäärään (pp.kk.vvvv)" title="Siirry päivämäärään">
             </div>
             <div class="calendar-view-switch" role="group" aria-label="Kalenterin näkymä">
               <button type="button" class="active" data-calendar-view="week">Viikko</button>
@@ -99,8 +99,8 @@
       <div class="modal-head"><div><div class="eyebrow">TILAUS</div><h2 id="orderModalTitle">Lisää tilaus</h2></div><button class="icon-btn close-btn" id="closeOrderModal" aria-label="Sulje">×</button></div>
       <form id="orderForm">
         <label>Siivouskohde<input id="orderSite" required placeholder="Esim. As Oy Koivupiha"></label>
-        <div class="form-grid"><label>Toivottu päivä<input id="orderDate" type="date" required></label><label>Työn tyyppi<select id="orderType"><option value="home">Kotisiivous</option><option value="office">Toimistosiivous</option><option value="move">Muuttosiivous</option></select></label></div>
-        <div class="form-grid"><label>Alkaa<input id="orderStart" type="time" value="09:00" required></label><label>Päättyy<input id="orderEnd" type="time" value="12:00" required></label></div>
+        <div class="form-grid"><label>Toivottu päivä<input id="orderDate" class="fi-date-input" type="text" required placeholder="pp.kk.vvvv"></label><label>Työn tyyppi<select id="orderType"><option value="home">Kotisiivous</option><option value="office">Toimistosiivous</option><option value="move">Muuttosiivous</option></select></label></div>
+        <div class="form-grid"><label>Alkaa<input id="orderStart" class="fi-time-input" type="text" value="09:00" required></label><label>Päättyy<input id="orderEnd" class="fi-time-input" type="text" value="12:00" required></label></div>
         <label>Huomiot<input id="orderNote" placeholder="Esim. avaimet, kerros, erityistoiveet"></label>
         <div class="form-error" id="orderFormError" role="alert"></div>
         <div class="modal-actions"><button type="button" class="secondary-btn" id="cancelOrderModal">Peruuta</button><button type="submit" class="primary-btn">Tallenna tilaus</button></div>
@@ -115,8 +115,8 @@
         <input type="hidden" id="shiftId">
         <input type="hidden" id="orderId">
         <label>Siivouskohde<input id="site" required placeholder="Esim. As Oy Koivupiha"></label>
-        <div class="form-grid"><label>Päivä<input id="date" type="date" required></label><label>Työntekijä<select id="employee" required></select></label></div>
-        <div class="form-grid"><label>Alkaa<input id="start" type="time" value="09:00" required></label><label>Päättyy<input id="end" type="time" value="12:00" required></label></div>
+        <div class="form-grid"><label>Päivä<input id="date" class="fi-date-input" type="text" required placeholder="pp.kk.vvvv"></label><label>Työntekijä<select id="employee" required></select></label></div>
+        <div class="form-grid"><label>Alkaa<input id="start" class="fi-time-input" type="text" value="09:00" required></label><label>Päättyy<input id="end" class="fi-time-input" type="text" value="12:00" required></label></div>
         <label>Työn tyyppi<select id="type"><option value="home">Kotisiivous</option><option value="office">Toimistosiivous</option><option value="move">Muuttosiivous</option></select></label>
         <div class="form-error" id="formError" role="alert"></div>
         <div class="modal-actions"><button type="button" class="secondary-btn" id="cancelModal">Peruuta</button><button type="submit" class="primary-btn">Tallenna vuoro</button></div>

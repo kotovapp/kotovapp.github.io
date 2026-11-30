@@ -1,3 +1,5 @@
+import { formatDateFI } from "./datepicker.js";
+
 const DAY_NAMES = ["SU", "MA", "TI", "KE", "TO", "PE", "LA"];
 const DAY_NAMES_LONG = ["Sunnuntai", "Maanantai", "Tiistai", "Keskiviikko", "Torstai", "Perjantai", "Lauantai"];
 export const TYPE_LABELS = { home: "Kotisiivous", office: "Toimistosiivous", move: "Muuttosiivous" };
@@ -369,10 +371,10 @@ function renderTimeGrid(container, shifts, employees, days, onSelect, onCreateAt
   const hours = Array.from({ length: GRID_END_HOUR - GRID_START_HOUR }, (_, index) => GRID_START_HOUR + index);
   
   container.innerHTML = `<div class="time-grid-shell" style="--slot-height:${SLOT_HEIGHT}px">
-    <div class="time-grid-head"><div class="time-gutter-head">GMT+2</div>${days.map(day => {
+    <div class="time-grid-head"><div class="time-gutter-head">KLO</div>${days.map(day => {
       const iso = toISODate(day);
       const isToday = iso === toISODate(new Date());
-      return `<div class="time-day-head ${isToday ? "is-today" : ""}"><span>${DAY_NAMES[day.getDay()]}</span><strong>${day.getDate()}</strong><small>${day.toLocaleDateString("fi-FI", { month: "short" })}</small></div>`;
+      return `<div class="time-day-head ${isToday ? "is-today" : ""}"><span>${DAY_NAMES[day.getDay()]}</span><strong>${day.getDate()}</strong><small>${pad(day.getDate())}.${pad(day.getMonth() + 1)}.</small></div>`;
     }).join("")}</div>
     <div class="time-grid-body">
       <div class="time-labels">${hours.map(hour => `<div class="time-label" style="height:${SLOT_HEIGHT * 4}px">${pad(hour)}:00</div>`).join("")}</div>
@@ -463,7 +465,7 @@ function renderList(container, shifts, employees, days, onSelect) {
   container.innerHTML = `<div class="calendar-list-view">${sorted.length ? sorted.map(shift => {
     const employee = employeeById.get(String(shift.employeeId));
     return `<article class="calendar-list-row">
-      <div class="list-date"><strong>${parseISODate(shift.date).getDate()}</strong><span>${parseISODate(shift.date).toLocaleDateString("fi-FI", { weekday: "short", month: "short" })}</span></div>
+      <div class="list-date"><strong>${parseISODate(shift.date).getDate()}</strong><span>${DAY_NAMES[parseISODate(shift.date).getDay()]} ${formatDateFI(shift.date)}</span></div>
       <div class="list-time">${escapeHTML(shift.start)}–${escapeHTML(shift.end)}</div>
       <div class="list-main"><strong>${escapeHTML(shift.site)}</strong><span>${escapeHTML(employee?.name || "Avoin vuoro")} · ${escapeHTML(TYPE_LABELS[shift.type] || "Työvuoro")}</span></div>
       <button class="list-open-button" type="button" data-shift-id="${escapeHTML(shift.id)}">Avaa <span aria-hidden="true">→</span></button>
