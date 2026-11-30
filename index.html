@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="fi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kotova – Vuorosuunnittelu</title>
+  <link rel="icon" type="image/png" href="assets/logo.png">
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/calendar.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <a class="brand" href="#"><img class="brand-mark" src="assets/logo.png" alt="Kotova"><span>Kotova<small>TYÖNJOHTO</small></span></a>
+      <div class="nav-label">TYÖTILA</div>
+      <button class="nav-item active" id="calendarNav" data-view="calendar"><span>▦</span> Kalenteri</button>
+      <button class="nav-item" id="employeesNav" data-view="employees"><span>♙</span> Työntekijät</button>
+      <button class="nav-item" id="ordersNav" data-view="orders"><span>☰</span> Tilaukset <span class="nav-count" id="orderCount">0</span></button>
+      <div class="sidebar-bottom">
+        <div class="demo-pill"><span></span> SUPABASE</div>
+        <div class="profile"><div class="avatar avatar-dark">TS</div><div><strong>Tuomas Suni</strong><small>Työnjohto</small></div><span class="dots">···</span></div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div><div class="eyebrow" id="pageEyebrow">VUOROKALENTERI</div><h1 id="pageTitle">Vuorokalenteri</h1></div>
+        <div class="top-actions"><button class="primary-btn" id="addShiftBtn">＋ Lisää vuoro</button><button class="primary-btn hidden" id="addEmployeeBtn">＋ Lisää työntekijä</button><button class="primary-btn hidden" id="addOrderBtn">＋ Lisää tilaus</button></div>
+      </header>
+
+      <section class="calendar-panel view-panel" id="calendarPanel">
+        <div class="calendar-toolbar modern-calendar-toolbar">
+          <div class="calendar-heading-block"><div class="calendar-kicker">TYÖVUOROJEN HALLINTA</div><h2 id="calendarHeading">Vuorokalenteri</h2><p id="calendarRange">Ladataan kalenteria…</p></div>
+          <div class="calendar-toolbar-actions">
+            <div class="calendar-navigation">
+              <button class="calendar-nav-btn" id="prevWeek" aria-label="Edellinen ajanjakso" title="Edellinen">‹</button>
+              <button class="calendar-today-btn" id="thisWeek">Tänään</button>
+              <button class="calendar-nav-btn" id="nextWeek" aria-label="Seuraava ajanjakso" title="Seuraava">›</button>
+              <input class="calendar-date-jump" type="date" id="calendarDate" aria-label="Siirry päivämäärään">
+            </div>
+            <div class="calendar-view-switch" role="group" aria-label="Kalenterin näkymä">
+              <button type="button" class="active" data-calendar-view="week">Viikko</button>
+              <button type="button" data-calendar-view="month">Kuukausi</button>
+            </div>
+          </div>
+        </div>
+        <div class="calendar-filterbar">
+          <label class="calendar-search-wrap"><span aria-hidden="true">⌕</span><input id="calendarSearch" type="search" placeholder="Hae kohdetta tai työntekijää…" aria-label="Hae kalenterista"></label>
+          <label class="calendar-filter"><span>Työntekijä</span><select id="calendarEmployeeFilter"><option value="all">Kaikki työntekijät</option></select></label>
+          <label class="calendar-filter"><span>Työn tyyppi</span><select id="calendarTypeFilter"><option value="all">Kaikki työt</option><option value="home">Kotisiivous</option><option value="office">Toimistosiivous</option><option value="move">Muuttosiivous</option></select></label>
+          <div class="calendar-drag-hint"><span class="drag-hint-icon">↕</span> Raahaa vuoroa päivälle tai kellonaikaan</div>
+        </div>
+        <div class="calendar-legend modern-calendar-legend"><span><i class="dot dot-blue"></i> Kotisiivous</span><span><i class="dot dot-purple"></i> Toimistosiivous</span><span><i class="dot dot-teal"></i> Muuttosiivous</span><span><i class="dot dot-open"></i> Avoin vuoro</span></div>
+        <div class="calendar-wrap modern-calendar-wrap" id="calendar" aria-live="polite"></div>
+      </section>
+
+      <section class="employees-panel view-panel hidden" id="employeesPanel">
+        <div class="panel-toolbar">
+          <div><h2>Henkilöstö</h2><p>Lisää, poista tai päivitä työntekijän tila</p></div>
+          <div class="panel-controls" style="display:flex; gap:10px; align-items:center;">
+            <input type="search" id="employeeSearch" placeholder="Hae työntekijää…" aria-label="Hae työntekijää">
+          </div>
+        </div>
+        <div class="status-summary" id="statusSummary">
+          <button type="button" class="status-chip active" data-filter="all">Kaikki <strong id="countAll">0</strong></button>
+          <button type="button" class="status-chip" data-filter="active">Aktiivisia <strong id="countActive">0</strong></button>
+          <button type="button" class="status-chip" data-filter="sick">Sairaita <strong id="countSick">0</strong></button>
+          <button type="button" class="status-chip" data-filter="absent">Poissa <strong id="countAbsent">0</strong></button>
+        </div>
+        <div class="employees-grid" id="employeeList"></div>
+      </section>
+
+      <section class="orders-panel view-panel hidden" id="ordersPanel">
+        <div class="panel-toolbar">
+          <div><h2>Tilaukset</h2><p>Luo tilaus yläpalkista ja sijoita se kalenteriin täältä</p></div>
+        </div>
+        <div class="orders-list" id="ordersList"></div>
+      </section>
+
+      <footer>Kotova <span>·</span> Vuorosuunnittelu</footer>
+    </main>
+  </div>
+
+  <!-- Työntekijän lisäysmodaali -->
+  <div class="modal-backdrop hidden" id="employeeBackdrop">
+    <section class="modal" role="dialog" aria-modal="true" aria-labelledby="employeeModalTitle">
+      <div class="modal-head"><div><div class="eyebrow">HENKILÖSTÖ</div><h2 id="employeeModalTitle">Lisää työntekijä</h2></div><button class="icon-btn close-btn" id="closeEmployeeModal" aria-label="Sulje">×</button></div>
+      <form id="employeeForm">
+        <label>Nimi<input id="employeeNameInput" required placeholder="Esim. Matti Meikäläinen"></label>
+        <label>Nimikirjaimet (valinnainen)<input id="employeeInitialsInput" maxlength="3" placeholder="Esim. MM (luodaan automaattisesti jos tyhjä)"></label>
+        <div class="form-error" id="employeeFormError" role="alert"></div>
+        <div class="modal-actions"><button type="button" class="secondary-btn" id="cancelEmployeeModal">Peruuta</button><button type="submit" class="primary-btn">Tallenna työntekijä</button></div>
+      </form>
+    </section>
+  </div>
+
+  <div class="modal-backdrop hidden" id="orderBackdrop">
+    <section class="modal" role="dialog" aria-modal="true" aria-labelledby="orderModalTitle">
+      <div class="modal-head"><div><div class="eyebrow">TILAUS</div><h2 id="orderModalTitle">Lisää tilaus</h2></div><button class="icon-btn close-btn" id="closeOrderModal" aria-label="Sulje">×</button></div>
+      <form id="orderForm">
+        <label>Siivouskohde<input id="orderSite" required placeholder="Esim. As Oy Koivupiha"></label>
+        <div class="form-grid"><label>Toivottu päivä<input id="orderDate" type="date" required></label><label>Työn tyyppi<select id="orderType"><option value="home">Kotisiivous</option><option value="office">Toimistosiivous</option><option value="move">Muuttosiivous</option></select></label></div>
+        <div class="form-grid"><label>Alkaa<input id="orderStart" type="time" value="09:00" required></label><label>Päättyy<input id="orderEnd" type="time" value="12:00" required></label></div>
+        <label>Huomiot<input id="orderNote" placeholder="Esim. avaimet, kerros, erityistoiveet"></label>
+        <div class="form-error" id="orderFormError" role="alert"></div>
+        <div class="modal-actions"><button type="button" class="secondary-btn" id="cancelOrderModal">Peruuta</button><button type="submit" class="primary-btn">Tallenna tilaus</button></div>
+      </form>
+    </section>
+  </div>
+
+  <div class="modal-backdrop hidden" id="modalBackdrop">
+    <section class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <div class="modal-head"><div><div class="eyebrow">SIJOITA KALENTERIIN</div><h2 id="modalTitle">Sijoita tilaus</h2></div><button class="icon-btn close-btn" id="closeModal" aria-label="Sulje">×</button></div>
+      <form id="shiftForm">
+        <input type="hidden" id="shiftId">
+        <input type="hidden" id="orderId">
+        <label>Siivouskohde<input id="site" required placeholder="Esim. As Oy Koivupiha"></label>
+        <div class="form-grid"><label>Päivä<input id="date" type="date" required></label><label>Työntekijä<select id="employee" required></select></label></div>
+        <div class="form-grid"><label>Alkaa<input id="start" type="time" value="09:00" required></label><label>Päättyy<input id="end" type="time" value="12:00" required></label></div>
+        <label>Työn tyyppi<select id="type"><option value="home">Kotisiivous</option><option value="office">Toimistosiivous</option><option value="move">Muuttosiivous</option></select></label>
+        <div class="form-error" id="formError" role="alert"></div>
+        <div class="modal-actions"><button type="button" class="secondary-btn" id="cancelModal">Peruuta</button><button type="submit" class="primary-btn">Tallenna vuoro</button></div>
+      </form>
+    </section>
+  </div>
+
+  <div class="modal-backdrop hidden" id="detailBackdrop">
+    <section class="modal detail-modal" role="dialog" aria-modal="true" aria-labelledby="detailTitle">
+      <div class="modal-head"><div><div class="eyebrow">VUORON TIEDOT</div><h2 id="detailTitle">Siivouskohde</h2></div><button class="icon-btn" id="closeDetail" aria-label="Sulje">×</button></div>
+      <div id="detailContent"></div>
+      <div class="modal-actions detail-actions"><button class="secondary-btn danger-btn" id="returnToOrder">Palauta tilaukseksi</button><button class="secondary-btn danger-btn" id="markAbsent">Merkitse sairastuneeksi</button><button class="secondary-btn" id="editShift">Muokkaa</button><button class="primary-btn" id="closeDetailBottom">Valmis</button></div>
+    </section>
+  </div>
+
+  <div class="modal-backdrop hidden" id="replacementBackdrop">
+    <section class="modal" role="dialog" aria-modal="true" aria-labelledby="replacementTitle">
+      <div class="modal-head"><div><div class="eyebrow">KORVAAJAN VALINTA</div><h2 id="replacementTitle">Valitse korvaaja</h2></div><button class="icon-btn" id="closeReplacement" aria-label="Sulje">×</button></div>
+      <p class="modal-help" id="replacementDescription"></p>
+      <div id="replacementOptions" class="replacement-options"></div>
+      <div class="modal-actions"><button class="secondary-btn" id="leaveOpen">Jätä avoimeksi</button></div>
+    </section>
+  </div>
+
+  <div class="toast" id="toast" role="status"></div>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
