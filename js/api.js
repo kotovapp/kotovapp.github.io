@@ -1,10 +1,6 @@
 
-export const SUPABASE_URL = "https://psmaqapcyikffwumywcp.supabase.co";
-export const SUPABASE_ANON_KEY = "sb_publishable_2SWwWw-50N2r_PHJtYsuFA_nHeBwRPg";
-
-// Tämä vienti puuttui ja aiheutti import-virheen.
-export const isSupabaseEnabled = () =>
-  Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
+// Supabase REST -rajapinta (PostgREST). Käytössä vain, kun sovellus avataan ?tila=supabase.
+import { SUPABASE_URL, SUPABASE_ANON_KEY } from "./config.js";
 
 // Yleinen Supabase REST API -pyyntö
 async function request(path, options = {}) {
@@ -85,16 +81,6 @@ export async function fetchShifts() {
   return (rows || []).map(rowToShift);
 }
 
-export async function upsertShift(shift) {
-  const rows = await request("shifts?on_conflict=id", {
-    method: "POST",
-    prefer: "resolution=merge-duplicates,return=representation",
-    body: JSON.stringify(shiftToRow(shift))
-  });
-
-  return rows?.[0] ? rowToShift(rows[0]) : shift;
-}
-
 export async function deleteShift(id) {
   await request(`shifts?id=eq.${encodeURIComponent(id)}`, {
     method: "DELETE",
@@ -102,8 +88,8 @@ export async function deleteShift(id) {
   });
 }
 
-export async function replaceAllShifts(shifts) {
-  // Upsert current records first; do not delete/recreate every row on each save.
+// Päivittää muuttuneet rivit ja poistaa vain ne, jotka on poistettu sovelluksessa.
+export async function syncShifts(shifts) {
   const existing = await request("shifts?select=id");
   const nextIds = new Set(shifts.map(shift => String(shift.id)));
   const removed = (existing || []).filter(row => !nextIds.has(String(row.id)));
@@ -116,7 +102,6 @@ export async function replaceAllShifts(shifts) {
     });
   }
 
-  // Delete only records explicitly removed from the in-memory collection.
   for (const row of removed) {
     await deleteShift(row.id);
   }
@@ -159,16 +144,6 @@ export async function fetchOrders() {
   return (rows || []).map(rowToOrder);
 }
 
-export async function upsertOrder(order) {
-  const rows = await request("orders?on_conflict=id", {
-    method: "POST",
-    prefer: "resolution=merge-duplicates,return=representation",
-    body: JSON.stringify(orderToRow(order))
-  });
-
-  return rows?.[0] ? rowToOrder(rows[0]) : order;
-}
-
 export async function deleteOrderRemote(id) {
   await request(`orders?id=eq.${encodeURIComponent(id)}`, {
     method: "DELETE",
@@ -176,8 +151,7 @@ export async function deleteOrderRemote(id) {
   });
 }
 
-export async function replaceAllOrders(orders) {
-  // Upsert current records and remove only IDs no longer present.
+export async function syncOrders(orders) {
   const existing = await request("orders?select=id");
   const nextIds = new Set(orders.map(order => String(order.id)));
   const removed = (existing || []).filter(row => !nextIds.has(String(row.id)));

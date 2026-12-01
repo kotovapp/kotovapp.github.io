@@ -1,7 +1,4 @@
-import { formatDateFI } from "./datepicker.js";
-
 const DAY_NAMES = ["SU", "MA", "TI", "KE", "TO", "PE", "LA"];
-const DAY_NAMES_LONG = ["Sunnuntai", "Maanantai", "Tiistai", "Keskiviikko", "Torstai", "Perjantai", "Lauantai"];
 export const TYPE_LABELS = { home: "Kotisiivous", office: "Toimistosiivous", move: "Muuttosiivous" };
 const TYPE_CLASSES = { home: "home", office: "office", move: "move" };
 const GRID_START_HOUR = 6;
@@ -19,11 +16,6 @@ export function getISOWeekInfo(date) {
   const yearStart = new Date(Date.UTC(tmp.getUTCFullYear(), 0, 1));
   const weekNo = Math.ceil(((tmp - yearStart) / 86400000 + 1) / 7);
   return { week: weekNo, year: tmp.getUTCFullYear() };
-}
-
-function parseISODate(value) {
-  const [year, month, day] = value.split("-").map(Number);
-  return new Date(year, month - 1, day);
 }
 
 function addDays(date, amount) {
@@ -79,12 +71,13 @@ function visibleShifts(shifts, employees, filters) {
 function shiftCard(shift, employee, mode = "week", geometry = "") {
   const person = shift.status === "open" ? "Avoin vuoro" : (employee?.name || "Ei osoitettu");
   const typeClass = TYPE_CLASSES[shift.type] || "home";
-  const statusClass = shift.status === "open" ? "is-open" : "";
+  const needsAttention = shift.status !== "open" && employee && employee.status && employee.status !== "active";
+  const statusClass = shift.status === "open" ? "is-open" : (needsAttention ? "needs-attention" : "");
   return `<button type="button" class="modern-shift ${typeClass} ${statusClass} ${mode === "month" ? "compact" : ""}" data-shift-id="${escapeHTML(shift.id)}" style="${geometry}" aria-label="${escapeHTML(shift.site)}, ${escapeHTML(shift.start)}–${escapeHTML(shift.end)}, ${escapeHTML(person)}">
     ${mode === "month" ? "" : '<div class="shift-resize-handle top" data-handle="top" title="Venytä alkua"></div>'}
     <span class="modern-shift-time">${escapeHTML(String(shift.start).slice(0, 5))}–${escapeHTML(String(shift.end).slice(0, 5))}</span>
     <strong class="modern-shift-site">${escapeHTML(shift.site)}</strong>
-    <span class="modern-shift-person">${shift.status === "open" ? "⚑ " : ""}${escapeHTML(person)}</span>
+    <span class="modern-shift-person">${shift.status === "open" ? "⚑ " : (needsAttention ? "⚠ " : "")}${escapeHTML(person)}</span>
     ${mode === "month" ? "" : `<span class="modern-shift-type">${escapeHTML(TYPE_LABELS[shift.type] || "Työvuoro")}</span>`}
     ${mode === "month" ? "" : '<div class="shift-resize-handle bottom" data-handle="bottom" title="Venytä loppua"></div>'}
   </button>`;
@@ -117,7 +110,7 @@ function startPointerResize(event, card, container, direction) {
   // Otetaan alkutilanne talteen
   const startTop = parseFloat(card.style.top || 0);
   const startHeight = card.offsetHeight;
-  const slotHeight = 16; // 16px = 15 minuuttia (määritelty calendar.js:ssä)
+  const slotHeight = SLOT_HEIGHT;
   const minutesPerSlot = 15;
 
   let currentDeltaMinutes = 0;
@@ -309,16 +302,11 @@ function startPointerDrag(event, card, container) {
       // 3. Rajoitetaan arvot alueen sisälle (0 - targetRect.height)
       const dropOffsetY = Math.max(0, Math.min(targetRect.height, ghostOffsetRelativeToTarget));
       
-      // 4. Muunnetaan pikselit minuuteiksi (sama logiikka kuin renderoinnissa)
-      const GRID_START_HOUR = 6;
-      const GRID_END_HOUR = 22;
-      const MINUTES_PER_DAY = (GRID_END_HOUR - GRID_START_HOUR) * 60;
+      // 4. Muunnetaan pikselit minuuteiksi (sama logiikka kuin renderöinnissä)
       const rawMinutes = GRID_START_HOUR * 60 + (dropOffsetY / targetRect.height) * MINUTES_PER_DAY;
       
       // 5. Pyöristetään lähimpään 15 minuutin jaksoon
-      const startMinutes = Math.round(rawMinutes / 15) * 15;
-      const safe = Math.max(0, Math.min(23 * 60 + 45, startMinutes));
-      start = `${pad(Math.floor(safe / 60))}:${pad(safe % 60)}`;
+      start = minutesToTime(Math.round(rawMinutes / 15) * 15);
     }
     
     container.dispatchEvent(new CustomEvent("kotova:calendar-drop", { 
@@ -456,24 +444,6 @@ function renderMonth(container, shifts, employees, anchorDate, onSelect, onCreat
   }
 }
 
-function renderList(container, shifts, employees, days, onSelect) {
-  const employeeById = new Map(employees.map(employee => [String(employee.id), employee]));
-  const start = toISODate(days[0]);
-  const end = toISODate(days[days.length - 1]);
-  const sorted = shifts.filter(shift => shift.date >= start && shift.date <= end)
-    .sort((a, b) => `${a.date}${a.start}`.localeCompare(`${b.date}${b.start}`));
-  container.innerHTML = `<div class="calendar-list-view">${sorted.length ? sorted.map(shift => {
-    const employee = employeeById.get(String(shift.employeeId));
-    return `<article class="calendar-list-row">
-      <div class="list-date"><strong>${parseISODate(shift.date).getDate()}</strong><span>${DAY_NAMES[parseISODate(shift.date).getDay()]} ${formatDateFI(shift.date)}</span></div>
-      <div class="list-time">${escapeHTML(shift.start)}–${escapeHTML(shift.end)}</div>
-      <div class="list-main"><strong>${escapeHTML(shift.site)}</strong><span>${escapeHTML(employee?.name || "Avoin vuoro")} · ${escapeHTML(TYPE_LABELS[shift.type] || "Työvuoro")}</span></div>
-      <button class="list-open-button" type="button" data-shift-id="${escapeHTML(shift.id)}">Avaa <span aria-hidden="true">→</span></button>
-    </article>`;
-  }).join("") : `<div class="calendar-empty-state"><strong>Ei vuoroja tällä ajanjaksolla</strong><span>Muuta suodattimia tai lisää uusi työvuoro.</span></div>`}</div>`;
-  attachShiftEvents(container, onSelect);
-}
-
 export function renderCalendar(container, shifts, employees, weekStart, onSelect, options = {}) {
   const {
     view = "week",
@@ -486,10 +456,9 @@ export function renderCalendar(container, shifts, employees, weekStart, onSelect
   } = options;
   const filters = { employeeId, type, search };
   const filtered = visibleShifts(shifts, employees, filters);
-  const days = Array.from({ length: view === "day" ? 1 : 7 }, (_, index) => addDays(weekStart, index));
+  const days = Array.from({ length: 7 }, (_, index) => addDays(weekStart, index));
 
   if (view === "month") renderMonth(container, filtered, employees, weekStart, onSelect, onCreateAt);
-  else if (view === "list") renderList(container, filtered, employees, days, onSelect);
   else renderTimeGrid(container, filtered, employees, days, onSelect, onCreateAt);
 
   container.removeEventListener("kotova:calendar-drop", container._calendarDropHandler);

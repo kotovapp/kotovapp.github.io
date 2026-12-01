@@ -1240,3 +1240,93 @@ form select:focus {
   border-left: 4px solid #f97316;
   background: #fff7ed;
 }
+/* --- Demotila, poissaolot ja korvaajat --- */
+
+.hidden { display: none !important; }
+
+.top-actions { gap: 10px; }
+
+.demo-pill b { font-weight: inherit; }
+
+.reset-demo-btn {
+  display: block;
+  width: calc(100% - 10px);
+  margin: -8px 5px 17px;
+  padding: 8px 9px;
+  border: 1px dashed #c9cfdd;
+  border-radius: 6px;
+  background: transparent;
+  color: #526174;
+  font: 600 11px "DM Sans", sans-serif;
+  text-align: left;
+  cursor: pointer;
+}
+
+.reset-demo-btn:hover { background: #f4f6fb; border-style: solid; }
+
+.nav-count-warning { background: #fff0df; color: #b56b22; }
+
+.detail-actions {
+  flex-wrap: nowrap;
+  align-items: center;
+}
+
+.detail-actions button { white-space: nowrap; }
+
+.detail-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 14px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: #fff5e9;
+  border: 1px solid #f4d6b0;
+  color: #835a29;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.detail-alert .primary-btn { padding: 8px 12px; white-space: nowrap; }
+
+.absence-list {
+  display: grid;
+  gap: 6px;
+  max-height: 300px;
+  overflow-y: auto;
+  margin: 4px 0 8px;
+}
+
+.absence-row {
+  display: grid;
+  grid-template-columns: 18px 150px 86px 1fr;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.absence-row:hover { background: #f7f8fc; }
+.absence-row input { margin: 0; width: 15px; height: 15px; }
+.absence-date { font-weight: 700; color: var(--ink); }
+.absence-time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.absence-site { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.employee-actions { display: flex; gap: 8px; align-items: center; }
+.small-btn { padding: 6px 10px; }
+
+@media (max-width: 720px) {
+  .absence-row { grid-template-columns: 18px 1fr; }
+  .absence-time, .absence-site { grid-column: 2; }
+  .detail-actions { flex-wrap: wrap; }
+  .top-actions { flex-wrap: wrap; justify-content: flex-end; }
+}
+
+@media (max-width: 720px) {
+  .topbar { flex-wrap: wrap; gap: 12px; }
+  .top-actions { width: 100%; justify-content: flex-start; }
+}

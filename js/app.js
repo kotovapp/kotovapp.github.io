@@ -1,35 +1,34 @@
+import { DATA_MODE } from "./config.js";
+import { loadAll, saveEmployees, saveShifts, saveOrders, resetDemoData } from "./storage.js";
 import {
-  loadEmployees,
-  saveNewEmployee,
-  removeEmployee,
-  loadShifts,
-  saveShifts,
-  loadOrders,
-  saveOrders,
-  loadEmployeeStatuses,
-  saveEmployeeStatuses
-} from "./storage.js";
-import { hasTimeConflict, getAvailableEmployees, createShiftId, isEmployeeAvailable } from "./shifts.js";
+  hasTimeConflict,
+  createShiftId,
+  isEmployeeAvailable,
+  rankReplacementCandidates,
+  findUpcomingShifts,
+  buildShiftsCSV,
+  timeToMinutes,
+  minutesToTime,
+  getShiftInterval
+} from "./shifts.js";
 import { renderCalendar, toISODate, TYPE_LABELS, getISOWeekInfo } from "./calendar.js";
-import { attachFiDatePicker, formatDateFI, formatDateLongFI, parseDateFI, parseTimeFI, attachFiTimeInput, MONTH_NAMES } from "./datepicker.js";
+import {
+  attachFiDatePicker,
+  attachFiTimeInput,
+  formatDateFI,
+  formatDateLongFI,
+  parseDateFI,
+  parseTimeFI,
+  MONTH_NAMES
+} from "./datepicker.js";
 
-const STATUS_LABELS = {
-  active: "Aktiivinen",
-  sick: "Sairas",
-  absent: "Poissa"
-};
+const STATUS_LABELS = { active: "Aktiivinen", sick: "Sairas", absent: "Poissa" };
+
+// --- Sovelluksen tila ---
 
 let employees = [];
 let shifts = [];
 let orders = [];
-function getMonday(date = new Date()) {
-  const monday = new Date(date.getFullYear(), date.getMonth(), date.getDate());
-  const day = monday.getDay();
-  monday.setDate(monday.getDate() - (day === 0 ? 6 : day - 1));
-  monday.setHours(0, 0, 0, 0);
-  return monday;
-}
-
 let weekStart = getMonday();
 let selectedShiftId = null;
 let currentView = "calendar";
@@ -38,52 +37,84 @@ let calendarEmployeeFilter = "all";
 let calendarTypeFilter = "all";
 let calendarSearch = "";
 let employeeFilter = "all";
+let absenceContext = null;      // { employeeId, shifts: [...] } poissaolon vaikutusikkunaa varten
+let replacementQueue = [];      // avoimet vuorot, joille etsitään korvaaja yksi kerrallaan
+let replacementTotal = 0;
+
 const $ = id => document.getElementById(id);
 const calendar = $("calendar");
 
-function weekDates() {
+// --- Apufunktiot ---
+
+function getMonday(date = new Date()) {
+  const monday = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  const day = monday.getDay();
+  monday.setDate(monday.getDate() - (day === 0 ? 6 : day - 1));
+  return monday;
+}
+
+function weekDatesFrom(monday) {
   return Array.from({ length: 7 }, (_, i) => {
-    const d = new Date(weekStart);
+    const d = new Date(monday);
     d.setDate(d.getDate() + i);
     return toISODate(d);
   });
 }
 
-function currentWeekDates() {
-  const monday = getMonday(new Date());
-  return Array.from({ length: 7 }, (_, index) => {
-    const date = new Date(monday);
-    date.setDate(date.getDate() + index);
-    return toISODate(date);
-  });
+const weekDates = () => weekDatesFrom(weekStart);
+const todayISO = () => toISODate(new Date());
+
+function escapeHTML(value) {
+  return String(value ?? "").replace(/[&<>"']/g, char => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  }[char]));
 }
 
-function persistEmployeeStatuses() {
-  const map = {};
-  employees.forEach(e => {
-    map[e.id] = e.status;
-  });
-  saveEmployeeStatuses(map);
+function createId(prefix) {
+  return `${prefix}${Date.now()}${Math.floor(Math.random() * 10000)}`;
+}
+
+function showToast(message) {
+  const toast = $("toast");
+  toast.textContent = message;
+  toast.classList.add("show");
+  clearTimeout(showToast.timer);
+  showToast.timer = setTimeout(() => toast.classList.remove("show"), 2800);
+}
+
+function openModal(id) { $(id).classList.remove("hidden"); }
+function closeModal(id) { $(id).classList.add("hidden"); }
+
+// Tallennus: demotilassa ei voi epäonnistua, Supabase-tilassa virhe näytetään käyttäjälle.
+async function persistShifts() {
+  try {
+    await saveShifts(shifts);
+  } catch (error) {
+    console.error("[Kotova] Vuorojen tallennus epäonnistui:", error);
+    showToast("Tallennus palvelimelle epäonnistui. Muutos on tallessa tässä selaimessa.");
+  }
+  refresh();
 }
 
 async function persistOrders() {
-  await saveOrders(orders);
+  try {
+    await saveOrders(orders);
+  } catch (error) {
+    console.error("[Kotova] Tilausten tallennus epäonnistui:", error);
+    showToast("Tilauksen tallennus palvelimelle epäonnistui. Muutos on tallessa tässä selaimessa.");
+  }
 }
 
-function setEmployeeStatus(employeeId, status) {
-  const employee = employees.find(e => e.id === employeeId);
-  if (!employee || !STATUS_LABELS[status]) return;
-  employee.status = status;
-  persistEmployeeStatuses();
-  refresh();
-  showToast(`${employee.name}: ${STATUS_LABELS[status].toLowerCase()}`);
+async function persistEmployees(change) {
+  try {
+    await saveEmployees(employees, change);
+  } catch (error) {
+    console.error("[Kotova] Työntekijöiden tallennus epäonnistui:", error);
+    showToast("Tallennus palvelimelle epäonnistui. Muutos on tallessa tässä selaimessa.");
+  }
 }
 
-function setActiveNav(view) {
-  document.querySelectorAll(".nav-item").forEach(btn => {
-    btn.classList.toggle("active", btn.dataset.view === view);
-  });
-}
+// --- Näkymät ---
 
 function updateCalendarHeading() {
   const end = new Date(weekStart);
@@ -93,70 +124,55 @@ function updateCalendarHeading() {
   const range = $("calendarRange");
 
   if (calendarView === "month") {
-    if (heading) heading.textContent = `${MONTH_NAMES[weekStart.getMonth()]} ${weekStart.getFullYear()}`;
-    if (range) range.textContent = "Kuukausinäkymä · 6 viikon kalenteriruudukko";
-  } else if (calendarView === "day") {
-    if (heading) heading.textContent = formatDateLongFI(weekStart);
-    if (range) range.textContent = `Viikko ${week} / ${year}`;
+    heading.textContent = `${MONTH_NAMES[weekStart.getMonth()]} ${weekStart.getFullYear()}`;
+    range.textContent = "Kuukausinäkymä · 6 viikon kalenteriruudukko";
   } else {
-    if (heading) heading.innerHTML = `Viikko ${week} <span class="muted">/ ${year}</span>`;
-    if (range) range.textContent = `${formatDateFI(weekStart)} – ${formatDateFI(end)}`;
+    heading.innerHTML = `Viikko ${week} <span class="muted">/ ${year}</span>`;
+    range.textContent = `${formatDateFI(weekStart)} – ${formatDateFI(end)}`;
   }
 
-  const today = toISODate(new Date());
-  const selectedWeekContainsToday = weekDates().includes(today);
-  $("pageEyebrow").textContent = selectedWeekContainsToday
-    ? formatDateLongFI(new Date()).toLocaleUpperCase("fi-FI")
-    : `VIIKKO ${week} / ${year}`;
+  if (currentView === "calendar") {
+    $("pageEyebrow").textContent = weekDates().includes(todayISO())
+      ? formatDateLongFI(new Date()).toLocaleUpperCase("fi-FI")
+      : `VIIKKO ${week} / ${year}`;
+  }
 
   document.querySelectorAll("[data-calendar-view]").forEach(button => {
     button.classList.toggle("active", button.dataset.calendarView === calendarView);
     button.setAttribute("aria-pressed", String(button.dataset.calendarView === calendarView));
   });
-  if ($("calendarDate")) $("calendarDate").value = formatDateFI(weekStart);
+  $("calendarDate").value = formatDateFI(weekStart);
 }
 
 function showView(view) {
   currentView = view;
-  setActiveNav(view);
+  document.querySelectorAll(".nav-item").forEach(btn => btn.classList.toggle("active", btn.dataset.view === view));
   $("calendarPanel").classList.toggle("hidden", view !== "calendar");
   $("employeesPanel").classList.toggle("hidden", view !== "employees");
   $("ordersPanel").classList.toggle("hidden", view !== "orders");
   $("addShiftBtn").classList.toggle("hidden", view !== "calendar");
+  $("exportCsvBtn").classList.toggle("hidden", view !== "calendar");
   $("addEmployeeBtn").classList.toggle("hidden", view !== "employees");
   $("addOrderBtn").classList.toggle("hidden", view !== "orders");
 
-  if (view === "calendar") {
-    $("pageTitle").textContent = "Vuorokalenteri";
-    updateCalendarHeading();
-  } else if (view === "employees") {
-    $("pageTitle").textContent = "Työntekijät";
-    $("pageEyebrow").textContent = "HENKILÖSTÖ";
-    renderEmployees();
-  } else if (view === "orders") {
-    $("pageTitle").textContent = "Tilaukset";
-    $("pageEyebrow").textContent = "UUSIA TILAUKSIA";
-    renderOrders();
-  }
+  const titles = {
+    calendar: ["Vuorokalenteri", null],
+    employees: ["Työntekijät", "HENKILÖSTÖ"],
+    orders: ["Tilaukset", "UUDET TILAUKSET"]
+  };
+  $("pageTitle").textContent = titles[view][0];
+  if (titles[view][1]) $("pageEyebrow").textContent = titles[view][1];
   refresh();
 }
 
 function updateCalendarFilterOptions() {
   const select = $("calendarEmployeeFilter");
-  if (!select) return;
   const previous = calendarEmployeeFilter;
-  select.replaceChildren();
-  const allOption = document.createElement("option");
-  allOption.value = "all";
-  allOption.textContent = "Kaikki työntekijät";
-  select.appendChild(allOption);
-  [...employees].sort((a, b) => a.name.localeCompare(b.name, "fi")).forEach(employee => {
-    const option = document.createElement("option");
-    option.value = employee.id;
-    option.textContent = employee.name;
-    select.appendChild(option);
-  });
-  select.value = employees.some(employee => String(employee.id) === String(previous)) ? previous : "all";
+  select.replaceChildren(new Option("Kaikki työntekijät", "all"));
+  [...employees]
+    .sort((a, b) => a.name.localeCompare(b.name, "fi"))
+    .forEach(employee => select.appendChild(new Option(employee.name, employee.id)));
+  select.value = employees.some(e => String(e.id) === String(previous)) ? previous : "all";
   calendarEmployeeFilter = select.value;
 }
 
@@ -164,294 +180,421 @@ function refresh() {
   updateCalendarHeading();
   updateCalendarFilterOptions();
   renderCalendar(calendar, shifts, employees, weekStart, showDetails, {
-      view: calendarView,
-      employeeId: calendarEmployeeFilter,
-      type: calendarTypeFilter,
-      search: calendarSearch,
-      onDrop: moveShiftToDate,
-      onResize: resizeShiftDuration,
-      onCreateAt: openQuickShiftForm
-    });
+    view: calendarView,
+    employeeId: calendarEmployeeFilter,
+    type: calendarTypeFilter,
+    search: calendarSearch,
+    onDrop: moveShiftToDate,
+    onResize: resizeShiftDuration,
+    onCreateAt: openQuickShiftForm
+  });
   $("orderCount").textContent = orders.length;
+  const openCount = shifts.filter(s => s.status === "open" && s.date >= todayISO()).length;
+  $("openShiftCount").textContent = openCount;
+  $("openShiftCount").classList.toggle("hidden", openCount === 0);
   if (currentView === "employees") renderEmployees();
   if (currentView === "orders") renderOrders();
 }
 
-function showToast(message) {
-  const toast = $("toast");
-  toast.textContent = message;
-  toast.classList.add("show");
-  setTimeout(() => toast.classList.remove("show"), 2600);
-}
-
-// --- TYÖNTEKIJÖIDEN LISÄYS JA POISTO ---
+// --- Työntekijät ---
 
 function openEmployeeForm() {
   $("employeeForm").reset();
   $("employeeFormError").textContent = "";
-  $("employeeBackdrop").classList.remove("hidden");
+  openModal("employeeBackdrop");
   $("employeeNameInput").focus();
-}
-
-function closeEmployeeForm() {
-  $("employeeBackdrop").classList.add("hidden");
 }
 
 function generateInitials(name) {
   const parts = name.trim().split(/\s+/);
-  if (parts.length >= 2) {
-    return (parts[0][0] + parts[1][0]).toUpperCase();
-  }
-  return name.slice(0, 2).toUpperCase();
+  return (parts.length >= 2 ? parts[0][0] + parts[1][0] : name.slice(0, 2)).toUpperCase();
 }
 
 async function handleAddEmployee(event) {
   event.preventDefault();
   const name = $("employeeNameInput").value.trim();
-  const rawInitials = $("employeeInitialsInput").value.trim().toUpperCase();
-
   if (!name) {
     $("employeeFormError").textContent = "Syötä työntekijän nimi.";
     return;
   }
-
-  const newEmp = {
-    id: `e${Date.now()}${Math.floor(Math.random() * 100)}`,
+  const employee = {
+    id: createId("e"),
     name,
-    initials: rawInitials || generateInitials(name),
+    initials: $("employeeInitialsInput").value.trim().toUpperCase() || generateInitials(name),
     active: true,
     status: "active"
   };
-
-  employees.push(newEmp);
+  employees.push(employee);
   employees.sort((a, b) => a.name.localeCompare(b.name, "fi"));
-  persistEmployeeStatuses();
-  closeEmployeeForm();
+  closeModal("employeeBackdrop");
   refresh();
-
-  try {
-    await saveNewEmployee(newEmp, employees);
-    showToast(`${newEmp.name} lisätty Supabaseen.`);
-  } catch (err) {
-    console.error("Virhe työntekijän tallennuksessa:", err);
-    showToast("Tallennettu paikallisesti (Supabase-virhe).");
-  }
+  await persistEmployees({ added: employee });
+  showToast(`${employee.name} lisätty.`);
 }
 
 async function handleDeleteEmployee(employeeId) {
-  const emp = employees.find(e => e.id === employeeId);
-  if (!emp) return;
-
-  if (!confirm(`Haluatko varmasti poistaa työntekijän "${emp.name}"? Hänen tulevat vuoronsa merkitään avoimiksi.`)) {
-    return;
-  }
+  const employee = employees.find(e => e.id === employeeId);
+  if (!employee) return;
+  const upcoming = findUpcomingShifts(shifts, employeeId, todayISO());
+  const warning = upcoming.length ? ` Hänen ${upcoming.length} tulevaa vuoroaan muuttuvat avoimiksi.` : "";
+  if (!confirm(`Poistetaanko työntekijä ${employee.name}?${warning}`)) return;
 
   employees = employees.filter(e => e.id !== employeeId);
-  persistEmployeeStatuses();
-
-  // Muuta poistetun työntekijän vuorot avoimiksi vuoroiksi
-  let affectedShifts = false;
   shifts.forEach(s => {
     if (s.employeeId === employeeId) {
       s.employeeId = "";
       s.status = "open";
-      affectedShifts = true;
     }
   });
+  await persistEmployees({ removedId: employeeId });
+  await persistShifts();
+  showToast(`${employee.name} poistettu.`);
+}
 
+async function setEmployeeStatus(employeeId, status) {
+  const employee = employees.find(e => e.id === employeeId);
+  if (!employee || !STATUS_LABELS[status]) return;
+  employee.status = status;
+  await persistEmployees();
   refresh();
 
-  try {
-    await removeEmployee(employeeId, employees);
-    if (affectedShifts) await saveShifts(shifts);
-    showToast(`${emp.name} poistettu.`);
-  } catch (err) {
-    console.error("Virhe työntekijän poistossa:", err);
-    showToast("Poistettu paikallisesti (Supabase-virhe).");
+  if (status === "active") {
+    showToast(`${employee.name}: aktiivinen`);
+    return;
   }
+  // Poikkeustilanne: sairastuneen tai poissa olevan tulevat vuorot pitää hoitaa.
+  const upcoming = findUpcomingShifts(shifts, employeeId, todayISO());
+  if (!upcoming.length) {
+    showToast(`${employee.name}: ${STATUS_LABELS[status].toLowerCase()}. Ei tulevia vuoroja.`);
+    return;
+  }
+  openAbsenceDialog(employee, upcoming);
 }
 
-// --- TILAUKSET JA VUOROT ---
+function openAbsenceDialog(employee, upcoming) {
+  absenceContext = { employeeId: employee.id };
+  const soon = new Date();
+  soon.setDate(soon.getDate() + 7);
+  const soonISO = toISODate(soon);
 
-function createOrderId() {
-  return `o${Date.now()}${Math.floor(Math.random() * 1000)}`;
+  $("absenceTitle").textContent = `${employee.name}: ${STATUS_LABELS[employee.status].toLowerCase()}`;
+  $("absenceDescription").textContent =
+    `Hänellä on ${upcoming.length} tulevaa vuoroa. Valitse vuorot, jotka avataan korvattaviksi. ` +
+    "Seuraavan 7 päivän vuorot on valittu valmiiksi.";
+  $("absenceShiftList").innerHTML = upcoming.map(shift => `
+    <label class="absence-row">
+      <input type="checkbox" value="${escapeHTML(shift.id)}" ${shift.date <= soonISO ? "checked" : ""}>
+      <span class="absence-date">${escapeHTML(formatDateLongFI(shift.date))}</span>
+      <span class="absence-time">${escapeHTML(shift.start)}–${escapeHTML(shift.end)}</span>
+      <span class="absence-site">${escapeHTML(shift.site)}</span>
+    </label>`).join("");
+  openModal("absenceBackdrop");
 }
+
+async function confirmAbsence() {
+  const selectedIds = [...$("absenceShiftList").querySelectorAll("input:checked")].map(input => input.value);
+  closeModal("absenceBackdrop");
+  if (!selectedIds.length || !absenceContext) {
+    absenceContext = null;
+    return;
+  }
+  const opened = shifts.filter(s => selectedIds.includes(String(s.id)));
+  opened.forEach(shift => {
+    shift.employeeId = "";
+    shift.status = "open";
+  });
+  absenceContext = null;
+  await persistShifts();
+  showToast(`${opened.length} vuoroa avattu. Valitse korvaajat.`);
+  startReplacementQueue(opened);
+}
+
+// --- Korvaajan valinta ---
+
+function startReplacementQueue(openShifts) {
+  replacementQueue = [...openShifts].sort((a, b) => `${a.date}${a.start}`.localeCompare(`${b.date}${b.start}`));
+  replacementTotal = replacementQueue.length;
+  showNextReplacement();
+}
+
+function showNextReplacement() {
+  const shift = replacementQueue.shift();
+  if (!shift) {
+    closeModal("replacementBackdrop");
+    return;
+  }
+  const position = replacementTotal - replacementQueue.length;
+  const candidates = rankReplacementCandidates(employees, shifts, shift);
+
+  $("replacementProgress").textContent = replacementTotal > 1 ? `VUORO ${position} / ${replacementTotal}` : "KORVAAJAN VALINTA";
+  $("replacementDescription").textContent =
+    `${shift.site} · ${formatDateLongFI(shift.date)} · ${shift.start}–${shift.end}. ` +
+    "Ehdotuksissa on vain aktiivisia työntekijöitä, joilla ei ole päällekkäistä vuoroa. Vähiten kuormitettu ensin.";
+  $("leaveOpen").textContent = replacementQueue.length ? "Jätä avoimeksi, seuraava" : "Jätä avoimeksi";
+
+  const options = $("replacementOptions");
+  if (!candidates.length) {
+    options.innerHTML = '<p class="empty-state">Vapaita työntekijöitä ei löytynyt. Vuoro jää avoimeksi ja näkyy kalenterissa oranssina.</p>';
+  } else {
+    options.innerHTML = candidates.map(({ employee, shiftsThatDay, minutesThatDay }) => {
+      const load = shiftsThatDay
+        ? `${shiftsThatDay} muuta vuoroa samana päivänä (${(minutesThatDay / 60).toLocaleString("fi-FI", { maximumFractionDigits: 1 })} h)`
+        : "Ei muita vuoroja samana päivänä";
+      return `<button type="button" class="replacement-option" data-employee="${escapeHTML(employee.id)}">
+        <span class="avatar">${escapeHTML(employee.initials)}</span>
+        <span class="replacement-person"><strong>${escapeHTML(employee.name)}</strong><small>${load}</small></span>
+        <span class="replacement-arrow">›</span>
+      </button>`;
+    }).join("");
+    options.querySelectorAll("[data-employee]").forEach(button =>
+      button.addEventListener("click", () => assignReplacement(shift, button.dataset.employee))
+    );
+  }
+  openModal("replacementBackdrop");
+}
+
+async function assignReplacement(shift, employeeId) {
+  const employee = employees.find(e => e.id === employeeId);
+  const target = shifts.find(s => s.id === shift.id);
+  if (!employee || !target) return;
+  // Tarkistetaan uudelleen siltä varalta, että tilanne muuttui jonon aikana.
+  if (hasTimeConflict(shifts, { ...target, employeeId, status: "scheduled" })) {
+    showToast(`${employee.name} ei ole enää vapaa tähän aikaan.`);
+    replacementQueue.unshift(target);
+    showNextReplacement();
+    return;
+  }
+  target.employeeId = employee.id;
+  target.status = "scheduled";
+  await persistShifts();
+  showToast(`${employee.name} korvaa vuoron ${formatDateFI(target.date)} klo ${target.start}.`);
+  showNextReplacement();
+}
+
+// --- Tilaukset ---
 
 function openOrderForm() {
   $("orderForm").reset();
   $("orderFormError").textContent = "";
-  $("orderDate").value = formatDateFI(weekStart);
+  $("orderDate").value = formatDateFI(weekStart < new Date() ? new Date() : weekStart);
   $("orderStart").value = "09:00";
   $("orderEnd").value = "12:00";
-  $("orderType").value = "home";
-  $("orderBackdrop").classList.remove("hidden");
+  openModal("orderBackdrop");
+  $("orderSite").focus();
 }
 
-function closeOrderForm() {
-  $("orderBackdrop").classList.add("hidden");
-}
-
-function saveOrder(event) {
+async function saveOrder(event) {
   event.preventDefault();
-  const site = $("orderSite").value.trim();
-  const preferredDate = parseDateFI($("orderDate").value);
-  const preferredStart = parseTimeFI($("orderStart").value);
-  const preferredEnd = parseTimeFI($("orderEnd").value);
-  const type = $("orderType").value;
-  const note = $("orderNote").value.trim();
+  const order = {
+    id: createId("o"),
+    site: $("orderSite").value.trim(),
+    preferredDate: parseDateFI($("orderDate").value),
+    preferredStart: parseTimeFI($("orderStart").value),
+    preferredEnd: parseTimeFI($("orderEnd").value),
+    type: $("orderType").value,
+    note: $("orderNote").value.trim()
+  };
+  const error = validateTimes(order.site, order.preferredDate, order.preferredStart, order.preferredEnd);
+  if (error) return ($("orderFormError").textContent = error);
 
-  if (!site) return ($("orderFormError").textContent = "Anna siivouskohteelle nimi.");
-  if (!preferredStart || !preferredEnd) return ($("orderFormError").textContent = "Anna kellonajat muodossa tt:mm.");
-  if (!preferredDate) return ($("orderFormError").textContent = "Anna päivämäärä muodossa pp.kk.vvvv.");
-  if (preferredStart >= preferredEnd) {
-    return ($("orderFormError").textContent = "Päättymisajan täytyy olla aloitusajan jälkeen.");
-  }
-
-  orders.unshift({
-    id: createOrderId(),
-    site,
-    preferredDate,
-    preferredStart,
-    preferredEnd,
-    type,
-    note
-  });
-  persistOrders();
-  closeOrderForm();
-  showToast("Tilaus lisätty. Sijoita se kalenteriin Tilaukset-sivulta.");
+  orders.unshift(order);
+  closeModal("orderBackdrop");
   showView("orders");
+  await persistOrders();
+  showToast("Tilaus lisätty. Sijoita se kalenteriin.");
+}
+
+function validateTimes(site, date, start, end) {
+  if (!site) return "Anna siivouskohteelle nimi.";
+  if (!date) return "Anna päivämäärä muodossa pp.kk.vvvv.";
+  if (!start || !end) return "Anna kellonajat muodossa tt:mm.";
+  if (start >= end) return "Päättymisajan täytyy olla aloitusajan jälkeen.";
+  return "";
+}
+
+async function deleteOrder(orderId) {
+  const order = orders.find(o => o.id === orderId);
+  if (!order || !confirm(`Poistetaanko tilaus "${order.site}"?`)) return;
+  orders = orders.filter(o => o.id !== orderId);
+  refresh();
+  await persistOrders();
+  showToast("Tilaus poistettu.");
+}
+
+function renderOrders() {
+  const list = $("ordersList");
+  if (!orders.length) {
+    list.innerHTML = '<p class="empty-state">Ei sijoittamattomia tilauksia. Lisää tilaus yläkulman painikkeesta.</p>';
+    return;
+  }
+  list.innerHTML = orders.map(order => `
+    <article class="order-card">
+      <div class="order-main">
+        <div class="order-type-dot type-${escapeHTML(order.type)}"></div>
+        <div class="order-info">
+          <strong>${escapeHTML(order.site)}</strong>
+          <small>${escapeHTML(TYPE_LABELS[order.type])} · ${escapeHTML(formatDateLongFI(order.preferredDate))} · ${escapeHTML(order.preferredStart)}–${escapeHTML(order.preferredEnd)}</small>
+          ${order.note ? `<p class="order-note">${escapeHTML(order.note)}</p>` : ""}
+        </div>
+      </div>
+      <div class="order-actions">
+        <button class="primary-btn" data-order="${escapeHTML(order.id)}">Sijoita kalenteriin</button>
+        <button class="secondary-btn danger-btn" data-delete-order="${escapeHTML(order.id)}">Poista</button>
+      </div>
+    </article>`).join("");
+  list.querySelectorAll("[data-order]").forEach(btn =>
+    btn.addEventListener("click", () => {
+      const order = orders.find(o => o.id === btn.dataset.order);
+      if (order) openAssignForm(order);
+    })
+  );
+  list.querySelectorAll("[data-delete-order]").forEach(btn =>
+    btn.addEventListener("click", () => deleteOrder(btn.dataset.deleteOrder))
+  );
+}
+
+// --- Vuorolomake ---
+
+function fillShiftForm({ title, shiftId = "", orderId = "", site = "", date, start = "09:00", end = "12:00", type = "home", employeeId = "" }) {
+  $("shiftForm").reset();
+  $("formError").textContent = "";
+  $("modalTitle").textContent = title;
+  $("modalEyebrow").textContent = orderId ? "SIJOITA KALENTERIIN" : "TYÖVUORO";
+  $("shiftId").value = shiftId;
+  $("orderId").value = orderId;
+  $("site").value = site;
+  $("date").value = formatDateFI(date || toISODate(weekStart));
+  $("start").value = start;
+  $("end").value = end;
+  $("type").value = type;
+  populateEmployees(employeeId, date || toISODate(weekStart), start, end, shiftId);
+  openModal("modalBackdrop");
 }
 
 function openAssignForm(order) {
   showView("calendar");
-  $("shiftForm").reset();
-  $("formError").textContent = "";
-  $("shiftId").value = "";
-  $("orderId").value = order.id;
-  $("modalTitle").textContent = "Sijoita tilaus kalenteriin";
-  $("site").value = order.site || "";
-  $("date").value = formatDateFI(order.preferredDate || toISODate(weekStart));
-  $("start").value = order.preferredStart || "09:00";
-  $("end").value = order.preferredEnd || "12:00";
-  $("type").value = order.type || "home";
-  populateEmployees("");
-  $("modalBackdrop").classList.remove("hidden");
+  fillShiftForm({
+    title: "Sijoita tilaus kalenteriin",
+    orderId: order.id,
+    site: order.site,
+    date: order.preferredDate,
+    start: order.preferredStart,
+    end: order.preferredEnd,
+    type: order.type
+  });
 }
 
 function openQuickShiftForm(date, start) {
-  const [hours, minutes] = start.split(":").map(Number);
-  const endMinutes = Math.min(23 * 60 + 45, hours * 60 + minutes + 180);
-  const end = `${String(Math.floor(endMinutes / 60)).padStart(2, "0")}:${String(endMinutes % 60).padStart(2, "0")}`;
-  openEditShiftForm({ date, start, end });
+  const end = minutesToTime(Math.min(23 * 60 + 45, timeToMinutes(start) + 180));
+  fillShiftForm({ title: "Lisää vuoro", date, start, end });
 }
 
 function openEditShiftForm(shift) {
-  $("shiftForm").reset();
-  $("formError").textContent = "";
-  $("shiftId").value = shift?.id || "";
-  $("orderId").value = "";
-  $("modalTitle").textContent = shift?.id ? "Muokkaa vuoroa" : "Lisää vuoro";
-  $("site").value = shift?.site || "";
-  $("date").value = formatDateFI(shift?.date || toISODate(weekStart));
-  $("start").value = shift?.start || "09:00";
-  $("end").value = shift?.end || "12:00";
-  $("type").value = shift?.type || "home";
-  populateEmployees(shift?.employeeId);
-  $("modalBackdrop").classList.remove("hidden");
+  if (!shift) return fillShiftForm({ title: "Lisää vuoro" });
+  fillShiftForm({
+    title: "Muokkaa vuoroa",
+    shiftId: shift.id,
+    site: shift.site,
+    date: shift.date,
+    start: shift.start,
+    end: shift.end,
+    type: shift.type,
+    employeeId: shift.employeeId
+  });
 }
 
-function populateEmployees(selectedId = "") {
-  const options = employees.filter(e => isEmployeeAvailable(e) || e.id === selectedId);
-  $("employee").innerHTML = options
+/** Työntekijävalikko: aktiiviset ensin, päällekkäisyydestä varoitus jo valikossa. */
+function populateEmployees(selectedId, date, start, end, shiftId) {
+  const select = $("employee");
+  const options = employees
+    .filter(e => isEmployeeAvailable(e) || e.id === selectedId)
     .map(e => {
-      const label = isEmployeeAvailable(e) ? e.name : `${e.name} (${STATUS_LABELS[e.status]})`;
-      return `<option value="${e.id}">${label}</option>`;
-    })
-    .join("");
-  if (selectedId) $("employee").value = selectedId;
+      const conflict = hasTimeConflict(shifts, { id: shiftId, employeeId: e.id, date, start, end, status: "scheduled" });
+      let label = e.name;
+      if (!isEmployeeAvailable(e)) label += ` (${STATUS_LABELS[e.status].toLowerCase()})`;
+      else if (conflict) label += " – päällekkäinen vuoro";
+      return `<option value="${escapeHTML(e.id)}">${escapeHTML(label)}</option>`;
+    });
+  select.innerHTML = `<option value="">Avoin vuoro (ei tekijää)</option>${options.join("")}`;
+  select.value = selectedId || "";
 }
 
-function closeForm() {
-  $("modalBackdrop").classList.add("hidden");
-}
-
-function showDetails(id) {
-  const shift = shifts.find(s => s.id === id);
-  if (!shift) return;
-  selectedShiftId = id;
-  const employee = employees.find(e => e.id === shift.employeeId);
-  $("detailTitle").textContent = shift.site;
-  $("detailContent").innerHTML = `
-    <div class="detail-line"><span>Päivä</span><strong>${formatDateLongFI(shift.date)}</strong></div>
-    <div class="detail-line"><span>Aika</span><strong>${shift.start}–${shift.end}</strong></div>
-    <div class="detail-line"><span>Työntekijä</span><strong>${employee?.name || "Ei osoitettu"}</strong></div>
-    <div class="detail-line"><span>Työn tyyppi</span><strong>${TYPE_LABELS[shift.type]}</strong></div>
-    <div class="detail-line"><span>Tila</span><strong>${shift.status === "open" ? "Avoin – korvaaja tarvitaan" : "Vahvistettu"}</strong></div>`;
-  $("markAbsent").textContent = shift.status === "open" ? "Etsi korvaaja" : "Merkitse sairastuneeksi";
-  $("detailBackdrop").classList.remove("hidden");
-}
-
-function closeDetails() {
-  $("detailBackdrop").classList.add("hidden");
-}
-
-function saveShift(event) {
+async function saveShift(event) {
   event.preventDefault();
-  const id = $("shiftId").value || createShiftId();
   const orderId = $("orderId").value;
+  const existingId = $("shiftId").value;
+  const employeeId = $("employee").value;
   const candidate = {
-    id,
+    id: existingId || createShiftId(),
     site: $("site").value.trim(),
     date: parseDateFI($("date").value),
-    employeeId: $("employee").value,
+    employeeId,
     start: parseTimeFI($("start").value),
     end: parseTimeFI($("end").value),
     type: $("type").value,
-    status: "scheduled"
+    status: employeeId ? "scheduled" : "open"
   };
-  if (!candidate.site) return ($("formError").textContent = "Anna siivouskohteelle nimi.");
-  if (!candidate.start || !candidate.end) return ($("formError").textContent = "Anna kellonajat muodossa tt:mm.");
-  if (!candidate.date) return ($("formError").textContent = "Anna päivämäärä muodossa pp.kk.vvvv.");
-  if (candidate.start >= candidate.end) {
-    return ($("formError").textContent = "Päättymisajan täytyy olla aloitusajan jälkeen.");
-  }
-  const assignee = employees.find(e => e.id === candidate.employeeId);
-  if (assignee && !isEmployeeAvailable(assignee) && !$("shiftId").value) {
-    return ($("formError").textContent = "Työntekijä ei ole aktiivinen. Valitse toinen.");
+  const error = validateTimes(candidate.site, candidate.date, candidate.start, candidate.end);
+  if (error) return ($("formError").textContent = error);
+
+  const assignee = employees.find(e => e.id === employeeId);
+  const previous = shifts.find(s => s.id === existingId);
+  if (assignee && !isEmployeeAvailable(assignee) && previous?.employeeId !== employeeId) {
+    return ($("formError").textContent = `${assignee.name} on merkitty tilaan ${STATUS_LABELS[assignee.status].toLowerCase()}. Valitse toinen työntekijä.`);
   }
   if (hasTimeConflict(shifts, candidate)) {
-    return ($("formError").textContent =
-      "Työntekijällä on jo toinen vuoro päällekkäisenä ajankohtana. Valitse toinen työntekijä tai aika.");
+    return ($("formError").textContent = "Työntekijällä on jo päällekkäinen vuoro. Valitse toinen työntekijä tai aika.");
   }
-  const index = shifts.findIndex(s => s.id === id);
+
+  const index = shifts.findIndex(s => s.id === candidate.id);
   if (index >= 0) shifts[index] = candidate;
   else shifts.push(candidate);
   if (orderId) {
     orders = orders.filter(o => o.id !== orderId);
     persistOrders();
   }
-  persist();
-  closeForm();
-  showToast(orderId ? "Tilaus sijoitettu kalenteriin." : "Vuoro tallennettu.");
+  closeModal("modalBackdrop");
   showView("calendar");
+  await persistShifts();
+  showToast(orderId ? "Tilaus sijoitettu kalenteriin." : (candidate.status === "open" ? "Avoin vuoro tallennettu." : "Vuoro tallennettu."));
 }
 
-function markAbsent() {
-  const shift = shifts.find(s => s.id === selectedShiftId);
+// --- Vuoron tiedot ---
+
+function showDetails(id) {
+  const shift = shifts.find(s => String(s.id) === String(id));
   if (!shift) return;
-  shift.status = "open";
-  shift.employeeId = "";
-  persist();
-  closeDetails();
-  showToast("Vuoro avattu. Etsitään vapaita työntekijöitä.");
-  showReplacement(shift);
+  selectedShiftId = shift.id;
+  const employee = employees.find(e => e.id === shift.employeeId);
+  const isOpen = shift.status === "open";
+  const statusNote = employee && !isEmployeeAvailable(employee)
+    ? `<div class="detail-alert"><span>⚠ ${escapeHTML(employee.name)} on merkitty tilaan ${escapeHTML(STATUS_LABELS[employee.status].toLowerCase())}.</span><button type="button" class="primary-btn" id="detailFindReplacement">Etsi korvaaja</button></div>`
+    : "";
+  $("detailTitle").textContent = shift.site;
+  $("detailContent").innerHTML = `
+    <div class="detail-line"><span>Päivä</span><strong>${escapeHTML(formatDateLongFI(shift.date))}</strong></div>
+    <div class="detail-line"><span>Aika</span><strong>${escapeHTML(shift.start)}–${escapeHTML(shift.end)}</strong></div>
+    <div class="detail-line"><span>Työntekijä</span><strong>${escapeHTML(employee?.name || "Ei osoitettu")}</strong></div>
+    <div class="detail-line"><span>Työn tyyppi</span><strong>${escapeHTML(TYPE_LABELS[shift.type])}</strong></div>
+    <div class="detail-line"><span>Tila</span><strong>${isOpen ? "Avoin – korvaaja tarvitaan" : "Vahvistettu"}</strong></div>
+    ${isOpen ? '<div class="detail-alert"><span>⚑ Vuorolla ei ole tekijää.</span><button type="button" class="primary-btn" id="detailFindReplacement">Etsi korvaaja</button></div>' : statusNote}`;
+  $("detailFindReplacement")?.addEventListener("click", async () => {
+    closeModal("detailBackdrop");
+    if (!isOpen) {
+      shift.employeeId = "";
+      shift.status = "open";
+      await persistShifts();
+    }
+    startReplacementQueue([shift]);
+  });
+  openModal("detailBackdrop");
 }
 
-function returnShiftToOrder() {
+async function returnShiftToOrder() {
   const shift = shifts.find(s => s.id === selectedShiftId);
   if (!shift) return;
   orders.unshift({
-    id: `o${Date.now()}${Math.floor(Math.random() * 1000)}`,
+    id: createId("o"),
     site: shift.site,
     preferredDate: shift.date,
     preferredStart: shift.start,
@@ -460,395 +603,259 @@ function returnShiftToOrder() {
     note: ""
   });
   shifts = shifts.filter(s => s.id !== shift.id);
+  closeModal("detailBackdrop");
   persistOrders();
-  persist();
-  closeDetails();
+  await persistShifts();
   showToast("Vuoro palautettu tilaukseksi.");
-  showView("orders");
 }
 
-function deleteOrder(orderId) {
-  orders = orders.filter(o => o.id !== orderId);
-  persistOrders();
-  refresh();
-  showToast("Tilaus poistettu.");
-}
-
-function showReplacement(shift) {
-  const available = getAvailableEmployees(employees, shifts, shift.date, shift.start, shift.end, shift.id);
-  $("replacementDescription").textContent =
-    `${shift.site} · ${formatDateFI(shift.date)} · ${shift.start}–${shift.end}. Valitse työntekijä, jolla ei ole päällekkäistä vuoroa.`;
-  const options = $("replacementOptions");
-  if (!available.length) {
-    options.innerHTML = '<p class="empty-state">Vapaita työntekijöitä ei löytynyt. Vuoro jää avoimeksi.</p>';
-  } else {
-    options.innerHTML = available
-      .map(employee => {
-        const count = shifts.filter(
-          s => s.employeeId === employee.id && s.status !== "open" && s.date === shift.date
-        ).length;
-        return `<button class="replacement-option" data-employee="${employee.id}">
-        <span class="avatar">${employee.initials}</span><span class="replacement-person"><strong>${employee.name}</strong><small>${count ? `${count} muuta vuoroa kyseisenä päivänä` : "Ei muita vuoroja kyseisenä päivänä"}</small></span><span class="replacement-arrow">›</span>
-      </button>`;
-      })
-      .join("");
-    options.querySelectorAll("[data-employee]").forEach(button =>
-      button.addEventListener("click", () => {
-        const employee = employees.find(e => e.id === button.dataset.employee);
-        shift.employeeId = employee.id;
-        shift.status = "scheduled";
-        persist();
-        $("replacementBackdrop").classList.add("hidden");
-        showToast(`${employee.name} lisätty vuoron korvaajaksi.`);
-      })
-    );
-  }
-  $("replacementBackdrop").classList.remove("hidden");
-}
+// --- Raahaus ja venytys kalenterissa ---
 
 async function moveShiftToDate(shiftId, newDate, newStart = null) {
   const shift = shifts.find(s => String(s.id) === String(shiftId));
   if (!shift || !newDate) return;
 
-  const previous = { ...shift };
   const candidate = { ...shift, date: newDate };
   if (newStart) {
-    const [startHour, startMinute] = newStart.split(":").map(Number);
-    const oldDuration = (() => {
-      const [sh, sm] = shift.start.split(":").map(Number);
-      let [eh, em] = shift.end.split(":").map(Number);
-      let endMinutes = eh * 60 + em;
-      if (endMinutes <= sh * 60 + sm) endMinutes += 1440;
-      return endMinutes - (sh * 60 + sm);
-    })();
-    const startMinutes = startHour * 60 + startMinute;
-    const endMinutes = startMinutes + oldDuration;
+    const [oldStart, oldEnd] = getShiftInterval(shift.start, shift.end);
+    const startMinutes = timeToMinutes(newStart);
+    const endMinutes = startMinutes + (oldEnd - oldStart);
     if (endMinutes > 24 * 60) {
-      showToast("Vuoroa ei voi siirtää tämän päivän loppumisen yli.");
+      showToast("Vuoroa ei voi siirtää vuorokauden vaihteen yli.");
       return;
     }
-    const formatTime = minutes => `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
-    candidate.start = formatTime(startMinutes);
-    candidate.end = formatTime(endMinutes);
-  }
-
-  if (candidate.status !== "open" && hasTimeConflict(shifts, candidate)) {
-    showToast("Siirto estetty: työntekijällä on jo päällekkäinen vuoro kyseisenä ajankohtana.");
-    return;
+    candidate.start = minutesToTime(startMinutes);
+    candidate.end = minutesToTime(endMinutes % (24 * 60));
   }
   if (candidate.date === shift.date && candidate.start === shift.start) return;
-
+  if (hasTimeConflict(shifts, candidate)) {
+    showToast("Siirto estetty: työntekijällä on jo päällekkäinen vuoro.");
+    return;
+  }
   Object.assign(shift, candidate);
-  try {
-    await persist();
-    showToast(newStart ? `Vuoro siirretty: ${formatDateFI(candidate.date)} klo ${candidate.start}.` : "Vuoro siirretty uudelle päivälle.");
-  } catch (error) {
-    Object.assign(shift, previous);
-    refresh();
-    console.error("Vuoron siirto ei tallentunut:", error);
-    showToast("Vuoron siirto ei tallentunut. Tarkista yhteys ja yritä uudelleen.");
-  }
+  await persistShifts();
+  showToast(`Vuoro siirretty: ${formatDateFI(candidate.date)} klo ${candidate.start}.`);
 }
-
-function updateStatusCounts() {
-  const counts = { active: 0, sick: 0, absent: 0 };
-  employees.forEach(e => {
-    if (counts[e.status] !== undefined) counts[e.status]++;
-  });
-  if ($("countAll")) $("countAll").textContent = employees.length;
-  if ($("countActive")) $("countActive").textContent = counts.active;
-  if ($("countSick")) $("countSick").textContent = counts.sick;
-  if ($("countAbsent")) $("countAbsent").textContent = counts.absent;
-  document.querySelectorAll("#statusSummary .status-chip").forEach(chip => {
-    chip.classList.toggle("active", chip.dataset.filter === employeeFilter);
-  });
-}
-
-function renderEmployees() {
-  updateStatusCounts();
-  const query = ($("employeeSearch")?.value || "").trim().toLowerCase();
-  const list = employees.filter(e => {
-    if (employeeFilter !== "all" && e.status !== employeeFilter) return false;
-    if (query && !e.name.toLowerCase().includes(query)) return false;
-    return true;
-  });
-
-  if (!employees.length) {
-    $("employeeList").innerHTML = '<p class="empty-state">Ei työntekijöitä tietokannassa. Lisää ensimmäinen työntekijä yläkulman painikkeesta.</p>';
-    return;
-  }
-
-  $("employeeList").innerHTML =
-    list
-      .map(employee => {
-        const assigned = shifts.filter(s => s.employeeId === employee.id && s.status !== "open");
-        const thisWeek = assigned.filter(s => currentWeekDates().includes(s.date)).length;
-        return `<article class="employee-card status-${employee.status}">
-      <span class="avatar employee-avatar">${employee.initials}</span>
-      <div class="employee-info">
-        <strong>${employee.name}</strong>
-        <small>${assigned.length} vuoroa yhteensä · ${thisWeek} tällä viikolla</small>
-      </div>
-      <div style="display:flex; gap:8px; align-items:center;">
-        <label class="status-select-wrap">
-          <span class="visually-hidden">Tila</span>
-          <select class="status-select" data-employee="${employee.id}" aria-label="Työntekijän tila">
-            <option value="active" ${employee.status === "active" ? "selected" : ""}>Aktiivinen</option>
-            <option value="sick" ${employee.status === "sick" ? "selected" : ""}>Sairas</option>
-            <option value="absent" ${employee.status === "absent" ? "selected" : ""}>Poissa</option>
-          </select>
-        </label>
-        <button type="button" class="secondary-btn danger-btn" data-delete-employee="${employee.id}" title="Poista työntekijä" style="padding:6px 10px;">Poista</button>
-      </div>
-    </article>`;
-      })
-      .join("") || '<p class="empty-state">Ei työntekijöitä hakuehdoilla.</p>';
-
-  $("employeeList").querySelectorAll(".status-select").forEach(select => {
-    select.addEventListener("change", () => {
-      setEmployeeStatus(select.dataset.employee, select.value);
-    });
-  });
-
-  $("employeeList").querySelectorAll("[data-delete-employee]").forEach(btn => {
-    btn.addEventListener("click", () => {
-      handleDeleteEmployee(btn.dataset.deleteEmployee);
-    });
-  });
-}
-
-function renderOrders() {
-  const list = $("ordersList");
-  if (!orders.length) {
-    list.innerHTML =
-      '<p class="empty-state">Ei avoimia tilauksia. Lisää tilaus yläpalkin painikkeella.</p>';
-    return;
-  }
-  list.innerHTML = orders
-    .map(
-      order => `
-    <article class="order-card">
-      <div class="order-main">
-        <div class="order-type-dot type-${order.type}"></div>
-        <div class="order-info">
-          <strong>${order.site}</strong>
-          <small>${TYPE_LABELS[order.type]} · ${formatDateFI(order.preferredDate)} · ${order.preferredStart}–${order.preferredEnd}</small>
-          ${order.note ? `<p class="order-note">${order.note}</p>` : ""}
-        </div>
-      </div>
-      <div class="order-actions">
-        <button class="primary-btn order-assign" data-order="${order.id}">Sijoita kalenteriin</button>
-        <button class="secondary-btn danger-btn order-delete" data-delete-order="${order.id}">Poista</button>
-      </div>
-    </article>
-  `
-    )
-    .join("");
-  list.querySelectorAll("[data-order]").forEach(btn => {
-    btn.addEventListener("click", () => {
-      const order = orders.find(o => o.id === btn.dataset.order);
-      if (order) openAssignForm(order);
-    });
-  });
-  list.querySelectorAll("[data-delete-order]").forEach(btn => {
-    btn.addEventListener("click", () => {
-      deleteOrder(btn.dataset.deleteOrder);
-    });
-  });
-}
-
-async function persist() {
-  await saveShifts(shifts);
-  refresh();
-}
-
-// Työntekijämodaalin tapahtumat
-$("addEmployeeBtn")?.addEventListener("click", openEmployeeForm);
-$("addShiftBtn")?.addEventListener("click", () => openEditShiftForm());
-$("closeEmployeeModal")?.addEventListener("click", closeEmployeeForm);
-$("cancelEmployeeModal")?.addEventListener("click", closeEmployeeForm);
-$("employeeForm")?.addEventListener("submit", handleAddEmployee);
-$("employeeBackdrop")?.addEventListener("click", e => {
-  if (e.target === $("employeeBackdrop")) closeEmployeeForm();
-});
-
-$("orderForm").addEventListener("submit", saveOrder);
-$("addOrderBtn").addEventListener("click", openOrderForm);
-$("closeOrderModal").addEventListener("click", closeOrderForm);
-$("cancelOrderModal").addEventListener("click", closeOrderForm);
-$("orderBackdrop").addEventListener("click", e => {
-  if (e.target === $("orderBackdrop")) closeOrderForm();
-});
-
-$("shiftForm").addEventListener("submit", saveShift);
-$("closeModal").addEventListener("click", closeForm);
-$("cancelModal").addEventListener("click", closeForm);
-$("closeDetail").addEventListener("click", closeDetails);
-$("closeDetailBottom").addEventListener("click", closeDetails);
-$("editShift").addEventListener("click", () => {
-  const shift = shifts.find(s => s.id === selectedShiftId);
-  closeDetails();
-  openEditShiftForm(shift);
-});
-$("markAbsent").addEventListener("click", markAbsent);
-$("returnToOrder").addEventListener("click", returnShiftToOrder);
-$("prevWeek").addEventListener("click", () => {
-  if (calendarView === "month") weekStart = new Date(weekStart.getFullYear(), weekStart.getMonth() - 1, 1);
-  else weekStart.setDate(weekStart.getDate() - (calendarView === "day" ? 1 : 7));
-  refresh();
-});
-$("nextWeek").addEventListener("click", () => {
-  if (calendarView === "month") weekStart = new Date(weekStart.getFullYear(), weekStart.getMonth() + 1, 1);
-  else weekStart.setDate(weekStart.getDate() + (calendarView === "day" ? 1 : 7));
-  refresh();
-});
-$("thisWeek").addEventListener("click", () => {
-  weekStart = calendarView === "month" ? new Date(new Date().getFullYear(), new Date().getMonth(), 1) : (calendarView === "day" ? new Date() : getMonday());
-  refresh();
-});
-
-document.querySelectorAll("[data-calendar-view]").forEach(button => {
-  button.addEventListener("click", () => {
-    calendarView = button.dataset.calendarView;
-    if (calendarView === "week") weekStart = getMonday(weekStart);
-    refresh();
-  });
-});
-
-$("calendarDate")?.addEventListener("change", event => {
-  const iso = parseDateFI(event.target.value);
-  if (!iso) return;
-  const [year, month, day] = iso.split("-").map(Number);
-  const selected = new Date(year, month - 1, day);
-  weekStart = calendarView === "week" ? getMonday(selected) : selected;
-  refresh();
-});
-
-$("calendarEmployeeFilter")?.addEventListener("change", event => {
-  calendarEmployeeFilter = event.target.value;
-  refresh();
-});
-$("calendarTypeFilter")?.addEventListener("change", event => {
-  calendarTypeFilter = event.target.value;
-  refresh();
-});
-$("calendarSearch")?.addEventListener("input", event => {
-  calendarSearch = event.target.value.trim();
-  refresh();
-});
-$("modalBackdrop").addEventListener("click", e => {
-  if (e.target === $("modalBackdrop")) closeForm();
-});
-$("detailBackdrop").addEventListener("click", e => {
-  if (e.target === $("detailBackdrop")) closeDetails();
-});
-$("closeReplacement").addEventListener("click", () => $("replacementBackdrop").classList.add("hidden"));
-$("leaveOpen").addEventListener("click", () => $("replacementBackdrop").classList.add("hidden"));
-$("replacementBackdrop").addEventListener("click", e => {
-  if (e.target === $("replacementBackdrop")) $("replacementBackdrop").classList.add("hidden");
-});
-
-$("calendarNav").addEventListener("click", () => showView("calendar"));
-$("employeesNav").addEventListener("click", () => showView("employees"));
-$("ordersNav").addEventListener("click", () => showView("orders"));
-$("employeeSearch")?.addEventListener("input", renderEmployees);
-
-$("statusSummary")?.addEventListener("click", e => {
-  const chip = e.target.closest("[data-filter]");
-  if (!chip) return;
-  employeeFilter = chip.dataset.filter;
-  renderEmployees();
-});
-
-async function boot() {
-  console.info("[Kotova] Starting application data load...");
-  const savedStatuses = loadEmployeeStatuses();
-
-  // Load each dataset independently. One failed request must not clear the others.
-  const [employeeResult, shiftResult, orderResult] = await Promise.allSettled([
-    loadEmployees(),
-    loadShifts(),
-    loadOrders()
-  ]);
-
-  employees = employeeResult.status === "fulfilled"
-    ? employeeResult.value.map(employee => ({
-        ...employee,
-        status: savedStatuses[employee.id] ||
-          (employee.active === false ? "absent" : "active")
-      }))
-    : [];
-
-  shifts = shiftResult.status === "fulfilled" ? shiftResult.value : [];
-  orders = orderResult.status === "fulfilled" ? orderResult.value : [];
-
-  const results = [employeeResult, shiftResult, orderResult];
-  const labels = ["employees", "shifts", "orders"];
-  results.forEach((result, index) => {
-    if (result.status === "rejected") {
-      console.error(`[Kotova] Failed to load ${labels[index]}:`, result.reason);
-    }
-  });
-
-  console.info("[Kotova] Data ready:", {
-    employees: employees.length,
-    shifts: shifts.length,
-    orders: orders.length,
-    weekStart: toISODate(weekStart)
-  });
-
-  showView("calendar");
-}
-
-boot().catch(error => {
-  console.error("[Kotova] Fatal startup error:", error);
-  showView("calendar");
-});
 
 async function resizeShiftDuration(shiftId, direction, deltaMinutes) {
   const shift = shifts.find(s => String(s.id) === String(shiftId));
   if (!shift || deltaMinutes === 0) return;
 
   const previous = { ...shift };
-  const timeToMin = t => {
-    const [h, m] = t.split(":").map(Number);
-    return h * 60 + m;
-  };
-  const minToTime = m => {
-    const clamped = Math.max(0, Math.min(23 * 60 + 45, m));
-    return `${String(Math.floor(clamped / 60)).padStart(2, "0")}:${String(clamped % 60).padStart(2, "0")}`;
-  };
+  let [startMin, endMin] = getShiftInterval(shift.start, shift.end);
+  if (direction === "top") startMin = Math.min(Math.max(0, startMin + deltaMinutes), endMin - 15);
+  else endMin = Math.max(Math.min(24 * 60 - 15, endMin + deltaMinutes), startMin + 15);
+  shift.start = minutesToTime(startMin);
+  shift.end = minutesToTime(endMin % (24 * 60));
 
-  let startMin = timeToMin(shift.start);
-  let endMin = timeToMin(shift.end);
-  if (endMin <= startMin) endMin += 24 * 60;
-
-  if (direction === "top") {
-    startMin += deltaMinutes;
-    // Estetään vähimmäiskesto (vähintään 15 min) ja ettei mennä yli loppuajan
-    if (endMin - startMin < 15) startMin = endMin - 15;
-    shift.start = minToTime(startMin);
-  } else if (direction === "bottom") {
-    endMin += deltaMinutes;
-    if (endMin - startMin < 15) endMin = startMin + 15;
-    shift.end = minToTime(endMin % (24 * 60));
-  }
-
-  if (shift.status !== "open" && hasTimeConflict(shifts, shift)) {
+  if (hasTimeConflict(shifts, shift)) {
     Object.assign(shift, previous);
-    showToast("Venyttäminen epäonnistui: päällekkäinen vuoro.");
+    showToast("Venytys estetty: päällekkäinen vuoro.");
     refresh();
     return;
   }
-
-  try {
-    await persist();
-    showToast(`Vuoron kesto päivitetty: ${shift.start}–${shift.end}`);
-  } catch (error) {
-    Object.assign(shift, previous);
-    refresh();
-    showToast("Tallennus epäonnistui.");
-  }
+  await persistShifts();
+  showToast(`Vuoron aika päivitetty: ${shift.start}–${shift.end}`);
 }
-["calendarDate", "orderDate", "date"].forEach(id => attachFiDatePicker($(id)));
-["start", "end", "orderStart", "orderEnd"].forEach(id => attachFiTimeInput($(id)));
+
+// --- Työntekijälista ---
+
+function renderEmployees() {
+  const counts = { active: 0, sick: 0, absent: 0 };
+  employees.forEach(e => { if (counts[e.status] !== undefined) counts[e.status]++; });
+  $("countAll").textContent = employees.length;
+  $("countActive").textContent = counts.active;
+  $("countSick").textContent = counts.sick;
+  $("countAbsent").textContent = counts.absent;
+  document.querySelectorAll("#statusSummary .status-chip").forEach(chip =>
+    chip.classList.toggle("active", chip.dataset.filter === employeeFilter)
+  );
+
+  if (!employees.length) {
+    $("employeeList").innerHTML = '<p class="empty-state">Ei työntekijöitä. Lisää ensimmäinen työntekijä yläkulman painikkeesta.</p>';
+    return;
+  }
+
+  const query = $("employeeSearch").value.trim().toLocaleLowerCase("fi");
+  const thisWeek = weekDatesFrom(getMonday());
+  const list = employees.filter(e =>
+    (employeeFilter === "all" || e.status === employeeFilter) &&
+    (!query || e.name.toLocaleLowerCase("fi").includes(query))
+  );
+
+  $("employeeList").innerHTML = list.map(employee => {
+    const upcoming = findUpcomingShifts(shifts, employee.id, todayISO()).length;
+    const weekCount = shifts.filter(s => s.employeeId === employee.id && s.status !== "open" && thisWeek.includes(s.date)).length;
+    return `<article class="employee-card status-${escapeHTML(employee.status)}">
+      <span class="avatar employee-avatar">${escapeHTML(employee.initials)}</span>
+      <div class="employee-info">
+        <strong>${escapeHTML(employee.name)}</strong>
+        <small>${weekCount} vuoroa tällä viikolla · ${upcoming} tulevaa</small>
+      </div>
+      <div class="employee-actions">
+        <label class="status-select-wrap">
+          <span class="visually-hidden">Tila</span>
+          <select class="status-select" data-employee="${escapeHTML(employee.id)}" aria-label="Työntekijän ${escapeHTML(employee.name)} tila">
+            ${Object.entries(STATUS_LABELS).map(([value, label]) =>
+              `<option value="${value}" ${employee.status === value ? "selected" : ""}>${label}</option>`).join("")}
+          </select>
+        </label>
+        <button type="button" class="secondary-btn danger-btn small-btn" data-delete-employee="${escapeHTML(employee.id)}">Poista</button>
+      </div>
+    </article>`;
+  }).join("") || '<p class="empty-state">Ei työntekijöitä hakuehdoilla.</p>';
+
+  $("employeeList").querySelectorAll(".status-select").forEach(select =>
+    select.addEventListener("change", () => setEmployeeStatus(select.dataset.employee, select.value))
+  );
+  $("employeeList").querySelectorAll("[data-delete-employee]").forEach(btn =>
+    btn.addEventListener("click", () => handleDeleteEmployee(btn.dataset.deleteEmployee))
+  );
+}
+
+// --- CSV ja demodata ---
+
+function exportWeekCSV() {
+  const csv = buildShiftsCSV(shifts, employees, weekDates(), TYPE_LABELS);
+  const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `kotova-vuorot-viikko-${getISOWeekInfo(weekStart).week}.csv`;
+  link.click();
+  URL.revokeObjectURL(url);
+  showToast("Viikon vuorot ladattu CSV-tiedostona.");
+}
+
+async function handleResetDemo() {
+  if (!confirm("Palautetaanko esimerkkidata? Kaikki tässä selaimessa tehdyt muutokset korvataan.")) return;
+  resetDemoData();
+  await loadData();
+  weekStart = getMonday();
+  showView("calendar");
+  showToast("Esimerkkidata palautettu.");
+}
+
+// --- Tapahtumat ---
+
+function bindEvents() {
+  const on = (id, event, handler) => $(id).addEventListener(event, handler);
+  const closeOnBackdrop = id => on(id, "click", e => { if (e.target === $(id)) closeModal(id); });
+
+  on("calendarNav", "click", () => showView("calendar"));
+  on("employeesNav", "click", () => showView("employees"));
+  on("ordersNav", "click", () => showView("orders"));
+
+  on("addShiftBtn", "click", () => openEditShiftForm());
+  on("exportCsvBtn", "click", exportWeekCSV);
+  on("addEmployeeBtn", "click", openEmployeeForm);
+  on("addOrderBtn", "click", openOrderForm);
+  on("resetDemoBtn", "click", handleResetDemo);
+
+  on("employeeForm", "submit", handleAddEmployee);
+  on("orderForm", "submit", saveOrder);
+  on("shiftForm", "submit", saveShift);
+
+  [["closeEmployeeModal", "employeeBackdrop"], ["cancelEmployeeModal", "employeeBackdrop"],
+   ["closeOrderModal", "orderBackdrop"], ["cancelOrderModal", "orderBackdrop"],
+   ["closeModal", "modalBackdrop"], ["cancelModal", "modalBackdrop"],
+   ["closeDetail", "detailBackdrop"], ["closeDetailBottom", "detailBackdrop"]
+  ].forEach(([button, modal]) => on(button, "click", () => closeModal(modal)));
+  ["employeeBackdrop", "orderBackdrop", "modalBackdrop", "detailBackdrop"].forEach(closeOnBackdrop);
+
+  on("editShift", "click", () => {
+    closeModal("detailBackdrop");
+    openEditShiftForm(shifts.find(s => s.id === selectedShiftId));
+  });
+  on("returnToOrder", "click", returnShiftToOrder);
+
+  on("absenceConfirm", "click", confirmAbsence);
+  on("absenceSkip", "click", () => { absenceContext = null; closeModal("absenceBackdrop"); });
+  on("closeAbsence", "click", () => { absenceContext = null; closeModal("absenceBackdrop"); });
+
+  on("leaveOpen", "click", showNextReplacement);
+  on("closeReplacement", "click", () => { replacementQueue = []; closeModal("replacementBackdrop"); });
+
+  on("prevWeek", "click", () => moveCalendar(-1));
+  on("nextWeek", "click", () => moveCalendar(1));
+  on("thisWeek", "click", () => {
+    const now = new Date();
+    weekStart = calendarView === "month" ? new Date(now.getFullYear(), now.getMonth(), 1) : getMonday();
+    refresh();
+  });
+  document.querySelectorAll("[data-calendar-view]").forEach(button =>
+    button.addEventListener("click", () => {
+      calendarView = button.dataset.calendarView;
+      weekStart = calendarView === "month"
+        ? new Date(weekStart.getFullYear(), weekStart.getMonth(), 1)
+        : getMonday(weekStart);
+      refresh();
+    })
+  );
+  on("calendarDate", "change", event => {
+    const iso = parseDateFI(event.target.value);
+    if (!iso) return;
+    const [year, month, day] = iso.split("-").map(Number);
+    weekStart = calendarView === "month" ? new Date(year, month - 1, 1) : getMonday(new Date(year, month - 1, day));
+    refresh();
+  });
+  on("calendarEmployeeFilter", "change", e => { calendarEmployeeFilter = e.target.value; refresh(); });
+  on("calendarTypeFilter", "change", e => { calendarTypeFilter = e.target.value; refresh(); });
+  on("calendarSearch", "input", e => { calendarSearch = e.target.value.trim(); refresh(); });
+  on("employeeSearch", "input", renderEmployees);
+  on("statusSummary", "click", e => {
+    const chip = e.target.closest("[data-filter]");
+    if (!chip) return;
+    employeeFilter = chip.dataset.filter;
+    renderEmployees();
+  });
+
+  // Lomakkeen kenttien vaihtuessa päivitetään työntekijävalikon päällekkäisyysvaroitukset.
+  ["date", "start", "end"].forEach(id => on(id, "change", () => {
+    const date = parseDateFI($("date").value);
+    const start = parseTimeFI($("start").value);
+    const end = parseTimeFI($("end").value);
+    if (date && start && end) populateEmployees($("employee").value, date, start, end, $("shiftId").value);
+  }));
+
+  document.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || document.querySelector(".fi-datepicker")) return;
+    ["replacementBackdrop", "absenceBackdrop", "modalBackdrop", "detailBackdrop", "orderBackdrop", "employeeBackdrop"]
+      .forEach(id => closeModal(id));
+    replacementQueue = [];
+  });
+
+  ["calendarDate", "orderDate", "date"].forEach(id => attachFiDatePicker($(id)));
+  ["start", "end", "orderStart", "orderEnd"].forEach(id => attachFiTimeInput($(id)));
+}
+
+function moveCalendar(direction) {
+  weekStart = calendarView === "month"
+    ? new Date(weekStart.getFullYear(), weekStart.getMonth() + direction, 1)
+    : new Date(weekStart.getFullYear(), weekStart.getMonth(), weekStart.getDate() + direction * 7);
+  refresh();
+}
+
+// --- Käynnistys ---
+
+async function loadData() {
+  const data = await loadAll();
+  employees = data.employees.sort((a, b) => a.name.localeCompare(b.name, "fi"));
+  shifts = data.shifts;
+  orders = data.orders;
+}
+
+async function boot() {
+  const isDemo = DATA_MODE === "demo";
+  $("modeLabel").textContent = isDemo ? "DEMOTILA · SELAIN" : "SUPABASE";
+  $("resetDemoBtn").classList.toggle("hidden", !isDemo);
+  bindEvents();
+  try {
+    await loadData();
+  } catch (error) {
+    console.error("[Kotova] Tietojen lataus epäonnistui:", error);
+    showToast("Tietojen lataus epäonnistui.");
+  }
+  showView("calendar");
+}
+
+boot();

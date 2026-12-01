@@ -1071,3 +1071,14 @@
 }
 
 .fi-dp-today:hover { background: var(--bg, #f5f6fa); }
+
+/* Vuoro, jonka tekijä on sairas tai poissa */
+.modern-shift.needs-attention {
+  border-left-color: #d1574a;
+  background: #fff1ef;
+  color: #8c3a30;
+}
+
+.modern-calendar-legend .dot-warning {
+  background: #d1574a;
+}

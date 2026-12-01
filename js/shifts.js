@@ -1,19 +1,26 @@
+// Vuorologiikka puhtaina funktioina: ei DOMia eikä tallennusta, joten nämä on helppo testata.
+
 export function isEmployeeAvailable(employee) {
   return employee.status === "active";
 }
 
-function timeToMinutes(timeStr) {
-  const [h, m] = timeStr.split(":").map(Number);
+export function timeToMinutes(timeStr) {
+  const [h, m] = String(timeStr).split(":").map(Number);
   return h * 60 + m;
+}
+
+export function minutesToTime(minutes) {
+  return `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
 }
 
 export function getShiftInterval(start, end) {
   const s = timeToMinutes(start);
   let e = timeToMinutes(end);
-  if (e <= s) e += 24 * 60; // Tukee yön yli jatkuvia vuoroja
+  if (e <= s) e += 24 * 60; // yön yli jatkuva vuoro
   return [s, e];
 }
 
+/** Onko ehdokasvuoron työntekijällä jo päällekkäinen vuoro samana päivänä? */
 export function hasTimeConflict(shifts, candidate) {
   if (candidate.status === "open" || !candidate.employeeId) return false;
   const [candStart, candEnd] = getShiftInterval(candidate.start, candidate.end);
@@ -32,6 +39,7 @@ export function hasTimeConflict(shifts, candidate) {
   });
 }
 
+/** Aktiiviset työntekijät, joilla ei ole päällekkäistä vuoroa annettuna aikana. */
 export function getAvailableEmployees(employees, shifts, date, start, end, excludeShiftId = null) {
   return employees.filter(
     employee =>
@@ -47,48 +55,51 @@ export function getAvailableEmployees(employees, shifts, date, start, end, exclu
   );
 }
 
+/**
+ * Korvaajaehdotukset avoimelle vuorolle: vapaat työntekijät järjestettynä niin,
+ * että vähiten kyseisenä päivänä kuormitettu on ensimmäisenä.
+ */
+export function rankReplacementCandidates(employees, shifts, shift) {
+  return getAvailableEmployees(employees, shifts, shift.date, shift.start, shift.end, shift.id)
+    .map(employee => {
+      const sameDay = shifts.filter(
+        s => s.employeeId === employee.id && s.status !== "open" && s.date === shift.date
+      );
+      const minutes = sameDay.reduce((sum, s) => {
+        const [a, b] = getShiftInterval(s.start, s.end);
+        return sum + (b - a);
+      }, 0);
+      return { employee, shiftsThatDay: sameDay.length, minutesThatDay: minutes };
+    })
+    .sort((a, b) =>
+      a.minutesThatDay - b.minutesThatDay ||
+      a.employee.name.localeCompare(b.employee.name, "fi")
+    );
+}
+
+/** Työntekijän vahvistetut vuorot annetusta päivästä eteenpäin (poissaolon vaikutus). */
+export function findUpcomingShifts(shifts, employeeId, fromISODate) {
+  return shifts
+    .filter(s => s.employeeId === employeeId && s.status !== "open" && s.date >= fromISODate)
+    .sort((a, b) => `${a.date}${a.start}`.localeCompare(`${b.date}${b.start}`));
+}
+
 export function createShiftId() {
   return `s${Date.now()}${Math.floor(Math.random() * 10000)}`;
 }
 
-export function expandRecurringShifts(baseShift, recurrence) {
-  if (recurrence === "none") return [baseShift];
-
-  const stepDays = recurrence === "biweekly_4" ? 14 : 7;
-  const count = 4;
-  const generated = [];
-  const [y, m, d] = baseShift.date.split("-").map(Number);
-
-  for (let i = 0; i < count; i++) {
-    const dt = new Date(y, m - 1, d + i * stepDays);
-    const iso = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
-    generated.push({
-      ...baseShift,
-      id: i === 0 ? baseShift.id : createShiftId(),
-      date: iso
-    });
-  }
-  return generated;
-}
-
-export function exportShiftsToCSV(shifts, employees, weekDates, typeLabels) {
+/** Viikon vuorot CSV-muodossa (puolipiste-erotin, päivämäärät pp.kk.vvvv – avautuu suoraan Exceliin). */
+export function buildShiftsCSV(shifts, employees, weekDates, typeLabels) {
+  const quote = value => `"${String(value ?? "").replace(/"/g, '""')}"`;
   const header = ["Päivämäärä", "Alkaa", "Päättyy", "Kohde", "Työntekijä", "Työn tyyppi", "Tila"];
   const rows = shifts
     .filter(s => weekDates.includes(s.date))
     .sort((a, b) => `${a.date}${a.start}`.localeCompare(`${b.date}${b.start}`))
     .map(s => {
-      const emp = employees.find(e => e.id === s.employeeId)?.name || "Avoin vuoro";
-      const status = s.status === "open" ? "Avoin" : "Vahvistettu";
       const [y, m, d] = s.date.split("-");
-      return [`${d}.${m}.${y}`, s.start, s.end, `"${s.site.replace(/"/g, '""')}"`, `"${emp}"`, typeLabels[s.type] || s.type, status].join(";");
+      const employee = employees.find(e => e.id === s.employeeId)?.name || "Avoin vuoro";
+      const status = s.status === "open" ? "Avoin" : "Vahvistettu";
+      return [`${d}.${m}.${y}`, s.start, s.end, quote(s.site), quote(employee), typeLabels[s.type] || s.type, status].join(";");
     });
-
-  const csvContent = "\uFEFF" + [header.join(";"), ...rows].join("\n");
-  const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `kotova-vuorot-${weekDates[0]}.csv`;
-  link.click();
-  URL.revokeObjectURL(url);
+  return "﻿" + [header.join(";"), ...rows].join("\n");
 }
